@@ -3,7 +3,7 @@
     "gd": { "android": "2.2091" },
     "id": "pemain.modmenu",
     "name": "Mod Menu Saya",
-    "version": "v1.0.0",
+    "version": "v1.2.0",
     "developer": "Pemain",
     "description": "Mod menu di layar pause",
     "settings": {
@@ -11,10 +11,6 @@
             "type": "float", "name": "Respawn delay (detik)",
             "default": 1.0, "min": 0.0, "max": 3.0,
             "control": { "slider": true }
-        },
-        "color-solid": { "type": "color", "name": "Hitbox blok", "default": "#0000ff" },
-        "color-hazard": { "type": "color", "name": "Hitbox bahaya", "default": "#ff0000" },
-        "color-object": { "type": "color", "name": "Hitbox orb, pad, portal", "default": "#00ff00" },
-        "color-player": { "type": "color", "name": "Hitbox player", "default": "#ffff00" }
+        }
     }
 }
