@@ -5,16 +5,13 @@
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/HardStreak.hpp>
 #include <Geode/modify/CCTransitionScene.hpp>
-#include <Geode/modify/CCDrawNode.hpp>
 
 using namespace geode::prelude;
 
 // Pengaturan disimpan di memori supaya tidak dibaca ulang tiap frame
 static struct Config {
-    bool noTransition, noGlow, hitbox, noTrail, noPulse, noDeath, noFlash, deathHitbox, customDelay;
+    bool noTransition, noGlow, noTrail, shipDouble, noPulse, noDeath, noFlash, customDelay;
 } cfg;
-
-static ccColor3B colorSolid, colorHazard, colorObject, colorPlayer;
 
 static bool saved(char const* key) {
     return Mod::get()->getSavedValue<bool>(key, false);
@@ -22,17 +19,9 @@ static bool saved(char const* key) {
 
 static void loadConfig() {
     cfg = {
-        saved("no-transition"), saved("no-glow"), saved("hitbox"), saved("no-trail"),
-        saved("no-pulse"), saved("no-death"), saved("no-flash"), saved("death-hitbox"),
-        saved("custom-delay")
+        saved("no-transition"), saved("no-glow"), saved("no-trail"), saved("ship-double"),
+        saved("no-pulse"), saved("no-death"), saved("no-flash"), saved("custom-delay")
     };
-}
-
-static void loadColors() {
-    colorSolid = Mod::get()->getSettingValue<ccColor3B>("color-solid");
-    colorHazard = Mod::get()->getSettingValue<ccColor3B>("color-hazard");
-    colorObject = Mod::get()->getSettingValue<ccColor3B>("color-object");
-    colorPlayer = Mod::get()->getSettingValue<ccColor3B>("color-player");
 }
 
 $on_mod(Loaded) {
@@ -94,16 +83,15 @@ protected:
         );
         this->addSaved("Transisi 0", "no-transition", left, top - gap);
         this->addSaved("No Object Glow", "no-glow", left, top - gap * 2);
-        this->addSaved("Show Hitboxes", "hitbox", left, top - gap * 3);
-        this->addSaved("Trail Ship & Wave Saja", "no-trail", left, top - gap * 4);
+        this->addSaved("Trail Ship & Wave Saja", "no-trail", left, top - gap * 3);
+        this->addSaved("Trail Ship 2x", "ship-double", left, top - gap * 4);
 
         this->addSaved("No Wave Pulse", "no-pulse", right, top);
         this->addSaved("No Death Effect", "no-death", right, top - gap);
         this->addSaved("No Respawn Flash", "no-flash", right, top - gap * 2);
-        this->addSaved("Hitbox Saat Mati", "death-hitbox", right, top - gap * 3);
-        this->addSaved("Atur Respawn Delay", "custom-delay", right, top - gap * 4);
+        this->addSaved("Atur Respawn Delay", "custom-delay", right, top - gap * 3);
 
-        auto sprite = ButtonSprite::create("Warna & Delay");
+        auto sprite = ButtonSprite::create("Atur Delay");
         sprite->setScale(0.6f);
         auto button = CCMenuItemExt::createSpriteExtra(sprite, [](auto) {
             openSettingsPopup(Mod::get(), false);
@@ -147,31 +135,9 @@ class $modify(MyPauseLayer, PauseLayer) {
 // ===================== GAMEPLAY =====================
 class $modify(MyPlayLayer, PlayLayer) {
     struct Fields {
-        bool drawing = false;   // hitbox sedang ditampilkan mod
         bool hidTrail = false;
-        bool tainted = false;   // hitbox dipakai pada attempt ini
+        std::unordered_map<CCMotionStreak*, float> fades; // kecepatan pudar asli
     };
-
-    void showHitbox() {
-        if (!m_debugDrawNode) return;
-        loadColors();
-        bool previous = m_isDebugDrawEnabled;
-        m_isDebugDrawEnabled = true;
-        m_debugDrawNode->clear();
-        this->updateDebugDraw();
-        m_isDebugDrawEnabled = previous;
-        m_debugDrawNode->setVisible(true);
-        m_fields->drawing = true;
-    }
-
-    void hideHitbox() {
-        if (!m_fields->drawing) return;
-        if (m_debugDrawNode) {
-            m_debugDrawNode->clear();
-            m_debugDrawNode->setVisible(false);
-        }
-        m_fields->drawing = false;
-    }
 
     void setTrail(PlayerObject* player, bool visible) {
         if (!player) return;
@@ -179,16 +145,52 @@ class $modify(MyPlayLayer, PlayLayer) {
         if (player->m_shipStreak) player->m_shipStreak->setVisible(visible);
     }
 
+    // Trail panjang butuh tempat untuk titik 2x lebih banyak
+    bool growStreak(CCMotionStreak* streak) {
+        auto count = streak->m_uMaxPoints * 2;
+        auto grow = [](auto*& array, size_t length) {
+            auto result = std::realloc(array, length * sizeof(*array));
+            if (!result) return false;
+            array = static_cast<std::remove_reference_t<decltype(array)>>(result);
+            return true;
+        };
+        if (!grow(streak->m_pPointState, count)) return false;
+        if (!grow(streak->m_pPointVertexes, count)) return false;
+        if (!grow(streak->m_pVertices, count * 2)) return false;
+        if (!grow(streak->m_pTexCoords, count * 2)) return false;
+        if (!grow(streak->m_pColorPointer, count * 8)) return false;
+        streak->m_uMaxPoints = count;
+        return true;
+    }
+
+    void setLength(CCMotionStreak* streak, bool doubled) {
+        if (!streak) return;
+        auto& fades = m_fields->fades;
+        auto found = fades.find(streak);
+        if (doubled) {
+            if (found == fades.end()) {
+                if (!this->growStreak(streak)) return;
+                found = fades.emplace(streak, streak->m_fFadeDelta).first;
+            }
+            streak->m_fFadeDelta = found->second * 0.5f; // pudar 2x lebih lambat
+        }
+        else if (found != fades.end()) {
+            streak->m_fFadeDelta = found->second;
+        }
+    }
+
+    void updateShipTrail(PlayerObject* player) {
+        if (!player) return;
+        bool doubled = cfg.shipDouble && player->m_isShip;
+        this->setLength(player->m_regularTrail, doubled);
+        this->setLength(player->m_shipStreak, doubled);
+    }
+
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
 
-        if (cfg.hitbox) {
-            this->showHitbox();
-            m_fields->tainted = true;
-        }
-        else if (m_player1 && !m_player1->m_isDead) {
-            this->hideHitbox();
-        }
+        this->updateShipTrail(m_player1);
+        this->updateShipTrail(m_player2);
 
         if (cfg.noTrail) {
             if (m_player1) this->setTrail(m_player1, m_player1->m_isShip);
@@ -203,15 +205,9 @@ class $modify(MyPlayLayer, PlayLayer) {
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
-        // Safe mode: rekor tidak disimpan kalau hitbox dipakai
-        bool testMode = m_isTestMode;
-        if (m_fields->tainted) m_isTestMode = true;
         PlayLayer::destroyPlayer(player, object);
-        m_isTestMode = testMode;
 
         if (!player || !player->m_isDead) return;
-
-        if (cfg.deathHitbox || cfg.hitbox) this->showHitbox();
 
         // tag 16 = aksi respawn otomatis milik game
         if (cfg.customDelay) {
@@ -227,19 +223,6 @@ class $modify(MyPlayLayer, PlayLayer) {
                 this->runAction(action);
             }
         }
-    }
-
-    void resetLevel() {
-        this->hideHitbox();
-        PlayLayer::resetLevel();
-        m_fields->tainted = false;
-    }
-
-    void levelComplete() {
-        bool testMode = m_isTestMode;
-        if (m_fields->tainted) m_isTestMode = true;
-        PlayLayer::levelComplete();
-        m_isTestMode = testMode;
     }
 
     void addObject(GameObject* object) {
@@ -276,42 +259,5 @@ class $modify(CCTransitionScene) {
     bool initWithDuration(float duration, CCScene* scene) {
         if (cfg.noTransition) duration = 0.f;
         return CCTransitionScene::initWithDuration(duration, scene);
-    }
-};
-
-// ===================== WARNA HITBOX =====================
-static ccColor4F recolor(ccColor4F const& original, ccColor4F const& border) {
-    ccColor3B c = colorHazard;
-    if (border.r > 0.5f && border.g > 0.5f && border.b < 0.5f) c = colorPlayer;
-    else if (border.b > border.r && border.b > border.g) c = colorSolid;
-    else if (border.g > border.r) c = colorObject;
-
-    return { c.r / 255.f, c.g / 255.f, c.b / 255.f, original.a };
-}
-
-static bool isHitboxNode(CCDrawNode* node) {
-    auto layer = PlayLayer::get();
-    return layer && node == layer->m_debugDrawNode && (cfg.hitbox || cfg.deathHitbox);
-}
-
-class $modify(CCDrawNode) {
-    bool drawPolygon(CCPoint* verts, unsigned int count, ccColor4F const& fill,
-                     float width, ccColor4F const& border, BorderAlignment alignment) {
-        if (!isHitboxNode(this)) {
-            return CCDrawNode::drawPolygon(verts, count, fill, width, border, alignment);
-        }
-        return CCDrawNode::drawPolygon(
-            verts, count, recolor(fill, border), width, recolor(border, border), alignment
-        );
-    }
-
-    bool drawCircle(CCPoint const& position, float radius, ccColor4F const& color,
-                    float width, ccColor4F const& border, unsigned int segments) {
-        if (!isHitboxNode(this)) {
-            return CCDrawNode::drawCircle(position, radius, color, width, border, segments);
-        }
-        return CCDrawNode::drawCircle(
-            position, radius, recolor(color, border), width, recolor(border, border), segments
-        );
     }
 };
