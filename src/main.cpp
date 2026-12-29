@@ -12,6 +12,8 @@
 #include <Geode/ui/Notification.hpp>
 #include <Geode/utils/file.hpp>
 #include <sstream>
+#include <algorithm>
+#include <filesystem>
 #include <chrono>
 #include <thread>
 
@@ -103,6 +105,96 @@ static void loadMacro() {
     bot.next = 0;
     notify("Dimuat: " + bot.name);
 }
+
+static std::vector<std::string> savedMacros() {
+    std::vector<std::string> names;
+    std::error_code error;
+    std::filesystem::directory_iterator file(macroFolder(), error), end;
+    while (!error && file != end) {
+        if (file->path().extension() == ".txt") {
+            names.push_back(file->path().stem().string());
+        }
+        file.increment(error);
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+// ===================== DAFTAR MACRO =====================
+class MacroList : public geode::Popup {
+protected:
+    static constexpr int PER_PAGE = 5;
+    std::function<void()> m_onPick;
+    std::vector<CCNode*> m_pages;
+    int m_current = 0;
+
+    void showPage(int page) {
+        int count = static_cast<int>(m_pages.size());
+        m_current = (page + count) % count;
+        for (int i = 0; i < count; i++) m_pages[i]->setVisible(i == m_current);
+    }
+
+    void addButton(CCMenu* menu, char const* title, float x, float y, std::function<void()> action) {
+        auto sprite = ButtonSprite::create(title);
+        sprite->setScale(0.6f);
+        auto button = CCMenuItemExt::createSpriteExtra(sprite, [action](auto) { action(); });
+        button->setPosition({x, y});
+        menu->addChild(button);
+    }
+
+    bool init(std::function<void()> onPick) {
+        if (!Popup::init(260.f, 250.f)) return false;
+        this->setTitle("Pilih Macro");
+        m_onPick = std::move(onPick);
+
+        auto names = savedMacros();
+        if (names.empty()) {
+            auto text = CCLabelBMFont::create("Belum ada macro tersimpan", "bigFont.fnt");
+            text->limitLabelWidth(220.f, 0.5f, 0.1f);
+            text->setPosition({130.f, 125.f});
+            m_mainLayer->addChild(text);
+            return true;
+        }
+
+        CCMenu* menu = nullptr;
+        for (size_t i = 0; i < names.size(); i++) {
+            if (i % PER_PAGE == 0) {
+                menu = CCMenu::create();
+                menu->setPosition({0.f, 0.f});
+                m_mainLayer->addChild(menu);
+                m_pages.push_back(menu);
+            }
+            auto name = names[i];
+            this->addButton(menu, name.c_str(), 130.f, 195.f - 31.f * (i % PER_PAGE), [this, name] {
+                bot.name = name;
+                loadMacro();
+                m_onPick();
+                this->onClose(nullptr);
+            });
+        }
+
+        if (m_pages.size() > 1) {
+            auto arrows = CCMenu::create();
+            arrows->setPosition({0.f, 0.f});
+            m_mainLayer->addChild(arrows);
+            this->addButton(arrows, "<", 40.f, 28.f, [this] { this->showPage(m_current - 1); });
+            this->addButton(arrows, ">", 220.f, 28.f, [this] { this->showPage(m_current + 1); });
+        }
+        this->showPage(0);
+        return true;
+    }
+
+public:
+    static MacroList* create(std::function<void()> onPick) {
+        auto ret = new MacroList;
+        if (ret->init(std::move(onPick))) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+};
 
 // ===================== MENU =====================
 class ModMenu : public geode::Popup {
@@ -233,7 +325,9 @@ protected:
         m_botPage->addChild(m_nameInput);
 
         this->addSmallButton("Save Macro", 222.f, 105.f, [] { saveMacro(); });
-        this->addSmallButton("Load Macro", 342.f, 105.f, [] { loadMacro(); });
+        this->addSmallButton("Load Macro", 342.f, 105.f, [this] {
+            MacroList::create([this] { m_nameInput->setString(bot.name); })->show();
+        });
     }
 
     bool init() {
