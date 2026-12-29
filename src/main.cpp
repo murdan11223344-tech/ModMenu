@@ -14,7 +14,7 @@ using namespace geode::prelude;
 
 // Pengaturan disimpan di memori supaya tidak dibaca ulang tiap frame
 static struct Config {
-    bool noTransition, noGlow, noTrail, shipDouble, noPulse, noDeath, noFlash, customDelay, limitFps, noParticle, noOrbPulse;
+    bool noTransition, noGlow, noTrail, noPulse, noDeath, noFlash, customDelay, limitFps, noParticle, noOrbPulse;
 } cfg;
 
 static bool saved(char const* key) {
@@ -23,7 +23,7 @@ static bool saved(char const* key) {
 
 static void loadConfig() {
     cfg = {
-        saved("no-transition"), saved("no-glow"), saved("no-trail"), saved("ship-double"),
+        saved("no-transition"), saved("no-glow"), saved("no-trail"),
         saved("no-pulse"), saved("no-death"), saved("no-flash"), saved("custom-delay"),
         saved("limit-fps"), saved("no-particle"), saved("no-orb-pulse")
     };
@@ -54,7 +54,7 @@ protected:
 
         auto text = CCLabelBMFont::create(label, "bigFont.fnt");
         text->setAnchorPoint({0.f, 0.5f});
-        text->limitLabelWidth(160.f, 0.4f, 0.1f);
+        text->limitLabelWidth(128.f, 0.4f, 0.1f);
         text->setPosition({x + 16.f, y});
         m_mainLayer->addChild(text);
     }
@@ -66,15 +66,38 @@ protected:
         });
     }
 
+    void addLine(float x, float y, float width, float height) {
+        auto line = CCLayerColor::create({0, 0, 0, 255}, width, height);
+        line->setPosition({x, y});
+        m_mainLayer->addChild(line);
+    }
+
+    // kotak besar, 3 kotak kategori di kiri, fitur di kanan
+    void addFrame() {
+        this->addLine(12.f, 12.f, 436.f, 2.f);   // bawah
+        this->addLine(12.f, 250.f, 436.f, 2.f);  // atas
+        this->addLine(12.f, 12.f, 2.f, 240.f);   // kiri
+        this->addLine(446.f, 12.f, 2.f, 240.f);  // kanan
+        this->addLine(117.f, 12.f, 2.f, 240.f);  // pemisah
+        this->addLine(12.f, 171.f, 107.f, 2.f);
+        this->addLine(12.f, 91.f, 107.f, 2.f);
+
+        auto name = CCLabelBMFont::create("Player", "goldFont.fnt");
+        name->setScale(0.7f);
+        name->setPosition({65.f, 212.f});
+        m_mainLayer->addChild(name);
+    }
+
     bool init() {
-        if (!Popup::init(420.f, 280.f)) return false;
+        if (!Popup::init(460.f, 290.f)) return false;
         this->setTitle("Mod Menu");
+        this->addFrame();
 
         m_list = CCMenu::create();
         m_list->setPosition({0.f, 0.f});
         m_mainLayer->addChild(m_list);
 
-        float left = 30.f, right = 225.f, top = 225.f, gap = 32.f;
+        float left = 137.f, right = 297.f, top = 232.f, gap = 32.f;
 
         auto cbf = cbfMod();
         this->addRow(
@@ -89,14 +112,13 @@ protected:
         this->addSaved("Transisi 0", "no-transition", left, top - gap);
         this->addSaved("No Object Glow", "no-glow", left, top - gap * 2);
         this->addSaved("Trail Ship & Wave Saja", "no-trail", left, top - gap * 3);
-        this->addSaved("Trail Ship 2x", "ship-double", left, top - gap * 4);
 
         this->addSaved("Batasi FPS", "limit-fps", right, top);
         this->addSaved("No Wave Pulse", "no-pulse", right, top - gap);
         this->addSaved("No Death Effect", "no-death", right, top - gap * 2);
         this->addSaved("No Respawn Flash", "no-flash", right, top - gap * 3);
         this->addSaved("Atur Respawn Delay", "custom-delay", right, top - gap * 4);
-        this->addSaved("No Particle Icon", "no-particle", left, top - gap * 5);
+        this->addSaved("No Particle Icon", "no-particle", left, top - gap * 4);
         this->addSaved("No Orb Pulse", "no-orb-pulse", right, top - gap * 5);
 
         auto sprite = ButtonSprite::create("Atur Delay & FPS");
@@ -104,7 +126,7 @@ protected:
         auto button = CCMenuItemExt::createSpriteExtra(sprite, [](auto) {
             openSettingsPopup(Mod::get(), false);
         });
-        button->setPosition({210.f, 26.f});
+        button->setPosition({282.f, 32.f});
         m_list->addChild(button);
         return true;
     }
@@ -190,7 +212,7 @@ class $modify(MyPlayLayer, PlayLayer) {
 
     void updateShipTrail(PlayerObject* player) {
         if (!player) return;
-        bool doubled = cfg.shipDouble && player->m_isShip;
+        bool doubled = cfg.noTrail && player->m_isShip; // trail ship 2x panjang
         this->setLength(player->m_regularTrail, doubled);
         this->setLength(player->m_shipStreak, doubled);
     }
