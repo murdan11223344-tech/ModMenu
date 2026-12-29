@@ -441,6 +441,10 @@ class $modify(MyPlayLayer, PlayLayer) {
         bool sorted = false;
         CCMenu* stepMenu = nullptr;   // tombol < dan > di layar
         bool audioPaused = false;
+        CCMenuItemSpriteExtra* forward = nullptr; // tombol >
+        float holdTime = 0.f;   // lama tombol > ditahan
+        float holdSteps = 0.f;  // frame yang menunggu dijalankan
+        bool held = false;
         // keadaan game sebelum tiap langkah, dipakai untuk mundur
         std::vector<std::pair<unsigned int, Ref<CheckpointObject>>> history;
 
@@ -619,13 +623,33 @@ class $modify(MyPlayLayer, PlayLayer) {
         }
     }
 
-    void addStepButton(CCMenu* menu, char const* title, float x, std::function<void()> action) {
+    CCMenuItemSpriteExtra* addStepButton(CCMenu* menu, char const* title, CCPoint const& position, std::function<void()> action) {
         auto sprite = ButtonSprite::create(title);
         sprite->setScale(0.9f);
         sprite->setOpacity(170);
         auto button = CCMenuItemExt::createSpriteExtra(sprite, [action](auto) { action(); });
-        button->setPosition({x, 35.f});
+        button->setPosition(position);
         menu->addChild(button);
+        return button;
+    }
+
+    // tombol > ditahan: game jalan dengan kecepatan 0.20
+    void updateHold(float dt) {
+        auto fields = m_fields.self();
+        if (!fields->forward || !fields->forward->isSelected()) {
+            fields->holdTime = 0.f;
+            fields->holdSteps = 0.f;
+            fields->held = false;
+            return;
+        }
+        fields->holdTime += dt;
+        if (fields->holdTime < 0.25f) return; // ketukan biasa = 1 frame
+        fields->held = true;
+        fields->holdSteps += dt * 240.f * 0.20f;
+        if (fields->holdSteps >= 1.f) {
+            fields->holdSteps = std::min(fields->holdSteps - 1.f, 1.f);
+            this->stepForward();
+        }
     }
 
     void forgetFrom(unsigned int frame) {
@@ -674,7 +698,7 @@ class $modify(MyPlayLayer, PlayLayer) {
         this->drawTrajectory();
     }
 
-    void updateStepper() {
+    void updateStepper(float dt) {
         auto fields = m_fields.self();
         if (!bot.stepper) {
             if (fields->stepMenu) fields->stepMenu->setVisible(false);
@@ -691,14 +715,19 @@ class $modify(MyPlayLayer, PlayLayer) {
             auto size = CCDirector::get()->getWinSize();
             auto menu = CCMenu::create();
             menu->setPosition({0.f, 0.f});
-            this->addStepButton(menu, "<", size.width / 2.f - 40.f, [this] { this->stepBack(); });
-            this->addStepButton(menu, ">", size.width / 2.f + 40.f, [this] { this->stepForward(); });
+            float y = size.height * 0.55f;
+            this->addStepButton(menu, "<", {size.width - 100.f, y}, [this] { this->stepBack(); });
+            fields->forward = this->addStepButton(menu, ">", {size.width - 40.f, y}, [this] {
+                // setelah ditahan, saat dilepas jangan maju 1 frame lagi
+                if (!m_fields->held) this->stepForward();
+            });
             m_uiLayer->addChild(menu, 100);
             fields->stepMenu = menu;
         }
         if (fields->stepMenu) fields->stepMenu->setVisible(true);
         FMODAudioEngine::get()->pauseAllAudio();
         fields->audioPaused = true;
+        this->updateHold(dt);
     }
 
     void postUpdate(float dt) {
@@ -804,7 +833,7 @@ class $modify(GJBaseGameLayer) {
     void update(float dt) {
         auto play = PlayLayer::get();
         if (play && static_cast<GJBaseGameLayer*>(play) == this) {
-            static_cast<MyPlayLayer*>(play)->updateStepper();
+            static_cast<MyPlayLayer*>(play)->updateStepper(dt);
             if (bot.stepper) {
                 if (!bot.pending) return; // game diam sampai tombol > ditekan
                 bot.pending = false;
