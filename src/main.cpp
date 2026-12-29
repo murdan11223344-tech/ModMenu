@@ -61,8 +61,13 @@ static struct Bot {
     std::string name = "macro1";
 } bot;
 
-static std::filesystem::path macroPath() {
-    return Mod::get()->getSaveDir() / "macros" / (bot.name + ".txt");
+// fungsi file Geode menerima alamat dalam bentuk teks (std::string)
+static std::string macroFolder() {
+    return (Mod::get()->getSaveDir() / "macros").string();
+}
+
+static std::string macroPath() {
+    return macroFolder() + "/" + bot.name + ".txt";
 }
 
 static void notify(std::string const& message) {
@@ -77,7 +82,7 @@ static void saveMacro() {
     for (auto const& input : bot.inputs) {
         out << input.frame << ' ' << input.down << ' ' << input.button << ' ' << input.player1 << '\n';
     }
-    auto folder = utils::file::createDirectoryAll(Mod::get()->getSaveDir() / "macros");
+    auto folder = utils::file::createDirectoryAll(macroFolder());
     if (!folder || !utils::file::writeString(macroPath(), out.str())) {
         return notify("Gagal menyimpan macro");
     }
