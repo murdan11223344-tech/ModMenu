@@ -21,7 +21,7 @@ using namespace geode::prelude;
 
 // Pengaturan disimpan di memori supaya tidak dibaca ulang tiap frame
 static struct Config {
-    bool noTransition, noGlow, noTrail, noPulse, noDeath, noFlash, customDelay, limitFps, noParticle, noOrbPulse;
+    bool noTransition, noGlow, noTrail, noPulse, noDeath, noFlash, customDelay, limitFps, noParticle, noOrbPulse, trajectory;
 } cfg;
 
 static bool saved(char const* key) {
@@ -32,7 +32,7 @@ static void loadConfig() {
     cfg = {
         saved("no-transition"), saved("no-glow"), saved("no-trail"),
         saved("no-pulse"), saved("no-death"), saved("no-flash"), saved("custom-delay"),
-        saved("limit-fps"), saved("no-particle"), saved("no-orb-pulse")
+        saved("limit-fps"), saved("no-particle"), saved("no-orb-pulse"), saved("show-trajectory")
     };
 }
 
@@ -119,6 +119,9 @@ static std::vector<std::string> savedMacros() {
     std::sort(names.begin(), names.end());
     return names;
 }
+
+// pemain bayangan untuk menghitung trajectory (0 = ditekan, 1 = dilepas)
+static PlayerObject* ghosts[2] = { nullptr, nullptr };
 
 // ===================== DAFTAR MACRO =====================
 class MacroList : public geode::Popup {
@@ -250,7 +253,6 @@ protected:
         this->addLine(117.f, 12.f, 2.f, 240.f);  // pemisah
         this->addLine(12.f, 171.f, 107.f, 2.f);
         this->addLine(12.f, 91.f, 107.f, 2.f);
-
     }
 
     CCLabelBMFont* addTab(CCMenu* menu, char const* title, float y, int page) {
@@ -323,6 +325,8 @@ protected:
         m_nameInput->setCallback([](std::string const& value) { bot.name = value; });
         m_nameInput->setPosition({282.f, 165.f});
         m_botPage->addChild(m_nameInput);
+
+        this->addSaved("Show Trajectory", "show-trajectory", 150.f, 55.f);
 
         this->addSmallButton("Save Macro", 222.f, 105.f, [] { saveMacro(); });
         this->addSmallButton("Load Macro", 342.f, 105.f, [this] {
@@ -415,7 +419,14 @@ class $modify(MyPlayLayer, PlayLayer) {
     struct Fields {
         bool hidTrail = false;
         bool hidParticle = false;
-        bool botUsed = false; // attempt ini memakai replay
+        bool botUsed = false; // attempt ini memakai replay atau trajectory
+        CCDrawNode* line = nullptr;
+        std::vector<GameObject*> obstacles; // blok dan bahaya di level
+        bool sorted = false;
+
+        ~Fields() {
+            ghosts[0] = ghosts[1] = nullptr;
+        }
         std::unordered_map<CCMotionStreak*, float> fades; // kecepatan pudar asli
     };
 
@@ -483,11 +494,117 @@ class $modify(MyPlayLayer, PlayLayer) {
         }
     }
 
+    void copyState(PlayerObject* from, PlayerObject* to) {
+        to->setPosition(from->getPosition());
+        to->m_position = from->getPosition();
+        to->setRotation(from->getRotation());
+        to->m_yVelocity = from->m_yVelocity;
+        to->m_gravity = from->m_gravity;
+        to->m_gravityMod = from->m_gravityMod;
+        to->m_playerSpeed = from->m_playerSpeed;
+        to->m_vehicleSize = from->m_vehicleSize;
+        to->m_platformerXVelocity = from->m_platformerXVelocity;
+        to->m_isPlatformer = from->m_isPlatformer;
+        to->m_isShip = from->m_isShip;
+        to->m_isBird = from->m_isBird;
+        to->m_isBall = from->m_isBall;
+        to->m_isDart = from->m_isDart;
+        to->m_isRobot = from->m_isRobot;
+        to->m_isSpider = from->m_isSpider;
+        to->m_isSwing = from->m_isSwing;
+        to->m_isUpsideDown = from->m_isUpsideDown;
+        to->m_isOnGround = from->m_isOnGround;
+        to->m_isGoingLeft = from->m_isGoingLeft;
+        to->m_isSideways = from->m_isSideways;
+        to->m_isDashing = false;
+        to->m_isLocked = false;
+        to->m_playEffects = false;
+    }
+
+    // false kalau jalur berhenti (kena bahaya atau menabrak sisi blok)
+    bool checkGhost(PlayerObject* ghost, CCPoint const& before) {
+        float half = 15.f * ghost->m_vehicleSize;
+        CCPoint pos = ghost->getPosition();
+
+        auto land = [&](float y) {
+            pos.y = y;
+            ghost->setPosition(pos);
+            ghost->m_position = pos;
+            ghost->m_yVelocity = 0.0;
+            ghost->m_isOnGround = true;
+        };
+        if (pos.y - half < 90.f) land(90.f + half); // tanah dasar level
+
+        auto& list = m_fields->obstacles;
+        auto it = std::lower_bound(list.begin(), list.end(), pos.x - 150.f,
+            [](GameObject* object, float x) { return object->getPositionX() < x; });
+
+        for (; it != list.end() && (*it)->getPositionX() < pos.x + 150.f; ++it) {
+            auto object = *it;
+            CCRect rect = object->getObjectRect();
+            CCRect body(pos.x - half, pos.y - half, half * 2.f, half * 2.f);
+            if (!body.intersectsRect(rect)) continue;
+            if (object->m_objectType != GameObjectType::Solid) return false;
+            if (ghost->m_isDart) return false;
+
+            if (before.y - half >= rect.getMaxY() - 10.f) land(rect.getMaxY() + half);
+            else if (before.y + half <= rect.getMinY() + 10.f) land(rect.getMinY() - half);
+            else return false;
+        }
+        return true;
+    }
+
+    void drawTrajectory() {
+        auto fields = m_fields.self();
+        if (!cfg.trajectory) {
+            if (fields->line) fields->line->clear();
+            return;
+        }
+        if (!m_player1 || m_player1->m_isDead || !m_objectLayer) return;
+
+        if (!fields->line) {
+            fields->line = CCDrawNode::create();
+            m_objectLayer->addChild(fields->line, 1000);
+        }
+        if (!ghosts[0]) {
+            for (auto& ghost : ghosts) {
+                ghost = PlayerObject::create(1, 1, this, m_objectLayer, true);
+                ghost->setVisible(false);
+                m_objectLayer->addChild(ghost);
+            }
+        }
+        if (!fields->sorted) {
+            std::sort(fields->obstacles.begin(), fields->obstacles.end(),
+                [](GameObject* a, GameObject* b) { return a->getPositionX() < b->getPositionX(); });
+            fields->sorted = true;
+        }
+
+        fields->botUsed = true; // safe mode: rekor tidak disimpan
+        fields->line->clear();
+
+        for (int i = 0; i < 2; i++) {
+            auto ghost = ghosts[i];
+            this->copyState(m_player1, ghost);
+            if (i == 0) ghost->pushButton(PlayerButton::Jump);
+            else ghost->releaseButton(PlayerButton::Jump);
+
+            ccColor4F color = i == 0 ? ccColor4F{0.f, 1.f, 0.f, 1.f} : ccColor4F{1.f, 0.f, 0.f, 1.f};
+            for (int step = 0; step < 120; step++) {
+                CCPoint before = ghost->getPosition();
+                ghost->update(0.5f);
+                bool alive = this->checkGhost(ghost, before);
+                fields->line->drawSegment(before, ghost->getPosition(), 0.6f, color);
+                if (!alive) break;
+            }
+        }
+    }
+
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
 
         this->updateShipTrail(m_player1);
         this->updateShipTrail(m_player2);
+        this->drawTrajectory();
 
         if (cfg.noParticle || m_fields->hidParticle) {
             this->setParticles(m_player1, cfg.noParticle);
@@ -568,6 +685,15 @@ class $modify(MyPlayLayer, PlayLayer) {
             object->m_usesAudioScale = false;
         }
         PlayLayer::addObject(object);
+
+        if (object && !object->m_isNoTouch && (
+            object->m_objectType == GameObjectType::Solid ||
+            object->m_objectType == GameObjectType::Hazard ||
+            object->m_objectType == GameObjectType::AnimatedHazard
+        )) {
+            m_fields->obstacles.push_back(object);
+            m_fields->sorted = false;
+        }
     }
 };
 
@@ -600,6 +726,12 @@ class $modify(GJBaseGameLayer) {
 };
 
 class $modify(PlayerObject) {
+    void incrementJumps() {
+        // lompatan pemain bayangan tidak boleh masuk statistik
+        if (this == ghosts[0] || this == ghosts[1]) return;
+        PlayerObject::incrementJumps();
+    }
+
     void playDeathEffect() {
         if (cfg.noDeath) return;
         PlayerObject::playDeathEffect();
