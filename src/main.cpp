@@ -9,8 +9,34 @@
 
 using namespace geode::prelude;
 
-static bool on(char const* key) {
+// Pengaturan disimpan di memori supaya tidak dibaca ulang tiap frame
+static struct Config {
+    bool noTransition, noGlow, hitbox, noTrail, noPulse, noDeath, noFlash, deathHitbox, customDelay;
+} cfg;
+
+static ccColor3B colorSolid, colorHazard, colorObject, colorPlayer;
+
+static bool saved(char const* key) {
     return Mod::get()->getSavedValue<bool>(key, false);
+}
+
+static void loadConfig() {
+    cfg = {
+        saved("no-transition"), saved("no-glow"), saved("hitbox"), saved("no-trail"),
+        saved("no-pulse"), saved("no-death"), saved("no-flash"), saved("death-hitbox"),
+        saved("custom-delay")
+    };
+}
+
+static void loadColors() {
+    colorSolid = Mod::get()->getSettingValue<ccColor3B>("color-solid");
+    colorHazard = Mod::get()->getSettingValue<ccColor3B>("color-hazard");
+    colorObject = Mod::get()->getSettingValue<ccColor3B>("color-object");
+    colorPlayer = Mod::get()->getSettingValue<ccColor3B>("color-player");
+}
+
+$on_mod(Loaded) {
+    loadConfig();
 }
 
 static Mod* cbfMod() {
@@ -40,8 +66,9 @@ protected:
     }
 
     void addSaved(char const* label, char const* key, float x, float y) {
-        this->addRow(label, on(key), x, y, [key](bool value) {
+        this->addRow(label, saved(key), x, y, [key](bool value) {
             Mod::get()->setSavedValue<bool>(key, value);
+            loadConfig();
         });
     }
 
@@ -126,15 +153,19 @@ class $modify(MyPlayLayer, PlayLayer) {
     };
 
     void showHitbox() {
+        if (!m_debugDrawNode) return;
+        loadColors();
+        bool previous = m_isDebugDrawEnabled;
         m_isDebugDrawEnabled = true;
+        m_debugDrawNode->clear();
         this->updateDebugDraw();
-        if (m_debugDrawNode) m_debugDrawNode->setVisible(true);
+        m_isDebugDrawEnabled = previous;
+        m_debugDrawNode->setVisible(true);
         m_fields->drawing = true;
     }
 
     void hideHitbox() {
         if (!m_fields->drawing) return;
-        m_isDebugDrawEnabled = false;
         if (m_debugDrawNode) {
             m_debugDrawNode->clear();
             m_debugDrawNode->setVisible(false);
@@ -151,7 +182,7 @@ class $modify(MyPlayLayer, PlayLayer) {
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
 
-        if (on("hitbox")) {
+        if (cfg.hitbox) {
             this->showHitbox();
             m_fields->tainted = true;
         }
@@ -159,7 +190,7 @@ class $modify(MyPlayLayer, PlayLayer) {
             this->hideHitbox();
         }
 
-        if (on("no-trail")) {
+        if (cfg.noTrail) {
             if (m_player1) this->setTrail(m_player1, m_player1->m_isShip);
             if (m_player2) this->setTrail(m_player2, m_player2->m_isShip);
             m_fields->hidTrail = true;
@@ -180,10 +211,10 @@ class $modify(MyPlayLayer, PlayLayer) {
 
         if (!player || !player->m_isDead) return;
 
-        if (on("death-hitbox") || on("hitbox")) this->showHitbox();
+        if (cfg.deathHitbox || cfg.hitbox) this->showHitbox();
 
         // tag 16 = aksi respawn otomatis milik game
-        if (on("custom-delay")) {
+        if (cfg.customDelay) {
             if (this->getActionByTag(16)) {
                 this->stopActionByTag(16);
                 float delay = Mod::get()->getSettingValue<double>("respawn-delay");
@@ -212,56 +243,55 @@ class $modify(MyPlayLayer, PlayLayer) {
     }
 
     void addObject(GameObject* object) {
-        if (object && on("no-glow")) object->m_hasNoGlow = true;
+        if (object && cfg.noGlow) object->m_hasNoGlow = true;
         PlayLayer::addObject(object);
     }
 };
 
 class $modify(PlayerObject) {
     void playDeathEffect() {
-        if (on("no-death")) return;
+        if (cfg.noDeath) return;
         PlayerObject::playDeathEffect();
     }
 
     void playSpawnEffect() {
-        if (on("no-flash")) return;
+        if (cfg.noFlash) return;
         PlayerObject::playSpawnEffect();
     }
 
     void toggleGhostEffect(GhostType type) {
-        if (on("no-trail")) type = GhostType::Disabled;
+        if (cfg.noTrail) type = GhostType::Disabled;
         PlayerObject::toggleGhostEffect(type);
     }
 };
 
 class $modify(HardStreak) {
     void updateStroke(float dt) {
-        if (on("no-pulse")) m_pulseSize = 1.f;
+        if (cfg.noPulse) m_pulseSize = 1.f;
         HardStreak::updateStroke(dt);
     }
 };
 
 class $modify(CCTransitionScene) {
     bool initWithDuration(float duration, CCScene* scene) {
-        if (on("no-transition")) duration = 0.f;
+        if (cfg.noTransition) duration = 0.f;
         return CCTransitionScene::initWithDuration(duration, scene);
     }
 };
 
 // ===================== WARNA HITBOX =====================
 static ccColor4F recolor(ccColor4F const& original, ccColor4F const& border) {
-    char const* key = "color-hazard";
-    if (border.r > 0.5f && border.g > 0.5f && border.b < 0.5f) key = "color-player";
-    else if (border.b > border.r && border.b > border.g) key = "color-solid";
-    else if (border.g > border.r) key = "color-object";
+    ccColor3B c = colorHazard;
+    if (border.r > 0.5f && border.g > 0.5f && border.b < 0.5f) c = colorPlayer;
+    else if (border.b > border.r && border.b > border.g) c = colorSolid;
+    else if (border.g > border.r) c = colorObject;
 
-    auto c = Mod::get()->getSettingValue<ccColor3B>(key);
     return { c.r / 255.f, c.g / 255.f, c.b / 255.f, original.a };
 }
 
 static bool isHitboxNode(CCDrawNode* node) {
     auto layer = PlayLayer::get();
-    return layer && node == layer->m_debugDrawNode && (on("hitbox") || on("death-hitbox"));
+    return layer && node == layer->m_debugDrawNode && (cfg.hitbox || cfg.deathHitbox);
 }
 
 class $modify(CCDrawNode) {
