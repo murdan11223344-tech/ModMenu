@@ -4,7 +4,7 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/HardStreak.hpp>
-#include <Geode/modify/RingObject.hpp>
+#include <Geode/binding/RingObject.hpp>
 #include <Geode/modify/CCTransitionScene.hpp>
 #include <Geode/modify/CCDirector.hpp>
 #include <chrono>
@@ -259,6 +259,11 @@ class $modify(MyPlayLayer, PlayLayer) {
 
     void addObject(GameObject* object) {
         if (object && cfg.noGlow) object->m_hasNoGlow = true;
+        // sama seperti opsi "NoAudioScale" di editor: orb memakai ukuran normal
+        if (cfg.noOrbPulse && typeinfo_cast<RingObject*>(object)) {
+            object->m_hasNoAudioScale = true;
+            object->m_usesAudioScale = false;
+        }
         PlayLayer::addObject(object);
     }
 };
@@ -284,13 +289,6 @@ class $modify(HardStreak) {
     void updateStroke(float dt) {
         if (cfg.noPulse) m_pulseSize = 1.f;
         HardStreak::updateStroke(dt);
-    }
-};
-
-class $modify(RingObject) {
-    void setRScale(float scale) {
-        if (cfg.noOrbPulse) scale = 1.f; // ukuran orb tetap
-        RingObject::setRScale(scale);
     }
 };
 
