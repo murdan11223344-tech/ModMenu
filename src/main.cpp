@@ -5,6 +5,9 @@
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/HardStreak.hpp>
 #include <Geode/binding/RingObject.hpp>
+#include <Geode/binding/UILayer.hpp>
+#include <Geode/binding/CheckpointObject.hpp>
+#include <Geode/binding/FMODAudioEngine.hpp>
 #include <Geode/modify/CCTransitionScene.hpp>
 #include <Geode/modify/CCDirector.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -61,6 +64,9 @@ static struct Bot {
     bool injecting = false;   // input ini berasal dari bot
     bool resetting = false;
     std::string name = "macro1";
+    bool stepper = false;     // frame stepper aktif
+    bool pending = false;     // diminta maju 1 frame
+    bool stepping = false;    // sedang menjalankan 1 frame
 } bot;
 
 // fungsi file Geode menerima alamat dalam bentuk teks (std::string)
@@ -328,6 +334,16 @@ protected:
 
         this->addSaved("Show Trajectory", "show-trajectory", 150.f, 55.f);
 
+        this->addRow("Frame Stepper", bot.stepper, 300.f, 55.f, [this](bool value) {
+            bot.stepper = value;
+            bot.pending = false;
+            if (!value) return;
+            if (auto mod = cbfMod()) {
+                mod->setSettingValue<bool>("soft-toggle", true);
+                m_cbfToggle->toggle(false);
+            }
+        });
+
         this->addSmallButton("Save Macro", 222.f, 105.f, [] { saveMacro(); });
         this->addSmallButton("Load Macro", 342.f, 105.f, [this] {
             MacroList::create([this] { m_nameInput->setString(bot.name); })->show();
@@ -423,6 +439,10 @@ class $modify(MyPlayLayer, PlayLayer) {
         CCDrawNode* line = nullptr;
         std::vector<GameObject*> obstacles; // blok dan bahaya di level
         bool sorted = false;
+        CCMenu* stepMenu = nullptr;   // tombol < dan > di layar
+        bool audioPaused = false;
+        // keadaan game sebelum tiap langkah, dipakai untuk mundur
+        std::vector<std::pair<unsigned int, Ref<CheckpointObject>>> history;
 
         ~Fields() {
             ghosts[0] = ghosts[1] = nullptr;
@@ -599,6 +619,88 @@ class $modify(MyPlayLayer, PlayLayer) {
         }
     }
 
+    void addStepButton(CCMenu* menu, char const* title, float x, std::function<void()> action) {
+        auto sprite = ButtonSprite::create(title);
+        sprite->setScale(0.9f);
+        sprite->setOpacity(170);
+        auto button = CCMenuItemExt::createSpriteExtra(sprite, [action](auto) { action(); });
+        button->setPosition({x, 35.f});
+        menu->addChild(button);
+    }
+
+    void forgetFrom(unsigned int frame) {
+        auto& history = m_fields->history;
+        while (!history.empty() && history.back().first >= frame) history.pop_back();
+    }
+
+    void stepForward() {
+        if (!m_player1 || m_player1->m_isDead) return;
+        unsigned int frame = m_gameState.m_currentProgress;
+        this->forgetFrom(frame);
+        if (m_isPracticeMode) {
+            if (auto checkpoint = this->createCheckpoint()) {
+                auto& history = m_fields->history;
+                history.emplace_back(frame, checkpoint);
+                if (history.size() > 240) history.erase(history.begin());
+            }
+        }
+        bot.pending = true;
+    }
+
+    void stepBack() {
+        if (!m_isPracticeMode) return notify("Mundur butuh Practice Mode");
+        this->forgetFrom(m_gameState.m_currentProgress);
+        auto& history = m_fields->history;
+        if (history.empty()) return notify("Tidak bisa mundur lagi");
+
+        unsigned int frame = history.back().first;
+        Ref<CheckpointObject> checkpoint = history.back().second;
+        history.pop_back();
+
+        bot.pending = false;
+        this->stopActionByTag(16); // batalkan respawn otomatis
+        this->storeCheckpoint(checkpoint);
+        this->resetLevel();
+        this->removeCheckpoint(false);
+        m_gameState.m_currentProgress = frame;
+
+        if (bot.mode == BotMode::Record) {
+            std::erase_if(bot.inputs, [frame](MacroInput const& input) {
+                return input.frame >= frame;
+            });
+        }
+        bot.next = 0;
+        while (bot.next < bot.inputs.size() && bot.inputs[bot.next].frame < frame) bot.next++;
+        this->drawTrajectory();
+    }
+
+    void updateStepper() {
+        auto fields = m_fields.self();
+        if (!bot.stepper) {
+            if (fields->stepMenu) fields->stepMenu->setVisible(false);
+            if (fields->audioPaused) {
+                FMODAudioEngine::get()->resumeAllAudio();
+                fields->audioPaused = false;
+            }
+            fields->history.clear();
+            return;
+        }
+
+        fields->botUsed = true; // safe mode: rekor tidak disimpan
+        if (!fields->stepMenu && m_uiLayer) {
+            auto size = CCDirector::get()->getWinSize();
+            auto menu = CCMenu::create();
+            menu->setPosition({0.f, 0.f});
+            this->addStepButton(menu, "<", size.width / 2.f - 40.f, [this] { this->stepBack(); });
+            this->addStepButton(menu, ">", size.width / 2.f + 40.f, [this] { this->stepForward(); });
+            m_uiLayer->addChild(menu, 100);
+            fields->stepMenu = menu;
+        }
+        if (fields->stepMenu) fields->stepMenu->setVisible(true);
+        FMODAudioEngine::get()->pauseAllAudio();
+        fields->audioPaused = true;
+    }
+
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
 
@@ -653,11 +755,12 @@ class $modify(MyPlayLayer, PlayLayer) {
         bot.resetting = true;
         PlayLayer::resetLevel();
         bot.resetting = false;
+        bot.pending = false;
         m_fields->botUsed = bot.mode == BotMode::Replay;
 
         // frame sekarang: 0, atau frame checkpoint di practice mode
         auto frame = m_gameState.m_currentProgress;
-        if (bot.mode == BotMode::Record) {
+        if (bot.mode == BotMode::Record && !bot.stepper) {
             std::erase_if(bot.inputs, [frame](MacroInput const& input) {
                 return input.frame >= frame;
             });
@@ -698,6 +801,31 @@ class $modify(MyPlayLayer, PlayLayer) {
 };
 
 class $modify(GJBaseGameLayer) {
+    void update(float dt) {
+        auto play = PlayLayer::get();
+        if (play && static_cast<GJBaseGameLayer*>(play) == this) {
+            static_cast<MyPlayLayer*>(play)->updateStepper();
+            if (bot.stepper) {
+                if (!bot.pending) return; // game diam sampai tombol > ditekan
+                bot.pending = false;
+                bot.stepping = true;
+                GJBaseGameLayer::update(1.f / 240.f);
+                bot.stepping = false;
+                return;
+            }
+        }
+        GJBaseGameLayer::update(dt);
+    }
+
+    double getModifiedDelta(float dt) {
+        double result = GJBaseGameLayer::getModifiedDelta(dt);
+        if (bot.stepping) {
+            m_extraDelta = 0.0;
+            return 1.0 / 240.0 + 0.0000001; // tepat 1 frame fisika
+        }
+        return result;
+    }
+
     void handleButton(bool down, int button, bool isPlayer1) {
         auto play = PlayLayer::get();
         if (play && static_cast<GJBaseGameLayer*>(play) == this) {
