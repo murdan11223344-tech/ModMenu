@@ -5,12 +5,15 @@
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/HardStreak.hpp>
 #include <Geode/modify/CCTransitionScene.hpp>
+#include <Geode/modify/CCDirector.hpp>
+#include <chrono>
+#include <thread>
 
 using namespace geode::prelude;
 
 // Pengaturan disimpan di memori supaya tidak dibaca ulang tiap frame
 static struct Config {
-    bool noTransition, noGlow, noTrail, shipDouble, noPulse, noDeath, noFlash, customDelay;
+    bool noTransition, noGlow, noTrail, shipDouble, noPulse, noDeath, noFlash, customDelay, limitFps;
 } cfg;
 
 static bool saved(char const* key) {
@@ -20,7 +23,8 @@ static bool saved(char const* key) {
 static void loadConfig() {
     cfg = {
         saved("no-transition"), saved("no-glow"), saved("no-trail"), saved("ship-double"),
-        saved("no-pulse"), saved("no-death"), saved("no-flash"), saved("custom-delay")
+        saved("no-pulse"), saved("no-death"), saved("no-flash"), saved("custom-delay"),
+        saved("limit-fps")
     };
 }
 
@@ -90,8 +94,9 @@ protected:
         this->addSaved("No Death Effect", "no-death", right, top - gap);
         this->addSaved("No Respawn Flash", "no-flash", right, top - gap * 2);
         this->addSaved("Atur Respawn Delay", "custom-delay", right, top - gap * 3);
+        this->addSaved("Batasi FPS", "limit-fps", right, top - gap * 4);
 
-        auto sprite = ButtonSprite::create("Atur Delay");
+        auto sprite = ButtonSprite::create("Atur Delay & FPS");
         sprite->setScale(0.6f);
         auto button = CCMenuItemExt::createSpriteExtra(sprite, [](auto) {
             openSettingsPopup(Mod::get(), false);
@@ -259,5 +264,27 @@ class $modify(CCTransitionScene) {
     bool initWithDuration(float duration, CCScene* scene) {
         if (cfg.noTransition) duration = 0.f;
         return CCTransitionScene::initWithDuration(duration, scene);
+    }
+};
+
+// ===================== PEMBATAS FPS =====================
+class $modify(CCDirector) {
+    void drawScene() {
+        using clock = std::chrono::steady_clock;
+        static auto next = clock::now();
+
+        if (cfg.limitFps) {
+            auto fps = Mod::get()->getSettingValue<int64_t>("fps-limit");
+            auto frame = std::chrono::duration_cast<clock::duration>(
+                std::chrono::duration<double>(1.0 / fps)
+            );
+            next += frame;
+            auto now = clock::now();
+            // kalau tertinggal jauh (misalnya habis loading), mulai hitung ulang
+            if (next < now || next > now + frame) next = now;
+            std::this_thread::sleep_until(next);
+        }
+
+        CCDirector::drawScene();
     }
 };
