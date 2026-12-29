@@ -3,7 +3,7 @@
     "gd": { "android": "2.2091" },
     "id": "pemain.modmenu",
     "name": "Mod Menu Saya",
-    "version": "v1.3.1",
+    "version": "v1.3.2",
     "developer": "Pemain",
     "description": "Mod menu di layar pause",
     "settings": {
@@ -14,7 +14,7 @@
         },
         "fps-limit": {
             "type": "int", "name": "Batas FPS",
-            "default": 120, "min": 30, "max": 240,
+            "default": 120, "min": 30, "max": 120,
             "control": { "slider": true }
         }
     }
