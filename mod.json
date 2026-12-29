@@ -3,7 +3,7 @@
     "gd": { "android": "2.2091" },
     "id": "pemain.modmenu",
     "name": "Mod Menu Saya",
-    "version": "v1.4.2",
+    "version": "v1.4.3",
     "developer": "Pemain",
     "description": "Mod menu di layar pause",
     "settings": {
