@@ -195,8 +195,10 @@ class $modify(MyPlayLayer, PlayLayer) {
         this->setLength(player->m_shipStreak, doubled);
     }
 
-    void setParticles(PlayerObject* player, bool visible) {
+    void setParticles(PlayerObject* player, bool hide) {
         if (!player) return;
+        // ship dan UFO tetap punya partikel
+        bool visible = !hide || player->m_isShip || player->m_isBird;
         CCParticleSystemQuad* list[] = {
             player->m_playerGroundParticles, player->m_trailingParticles,
             player->m_shipClickParticles, player->m_vehicleGroundParticles,
@@ -217,8 +219,8 @@ class $modify(MyPlayLayer, PlayLayer) {
         this->updateShipTrail(m_player2);
 
         if (cfg.noParticle || m_fields->hidParticle) {
-            this->setParticles(m_player1, !cfg.noParticle);
-            this->setParticles(m_player2, !cfg.noParticle);
+            this->setParticles(m_player1, cfg.noParticle);
+            this->setParticles(m_player2, cfg.noParticle);
             m_fields->hidParticle = cfg.noParticle;
         }
 
