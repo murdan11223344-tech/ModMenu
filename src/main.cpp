@@ -604,9 +604,12 @@ class $modify(MyPlayLayer, PlayLayer) {
         to->m_playEffects = false;
     }
 
-    // false kalau jalur berhenti (kena bahaya atau menabrak sisi blok)
+        // false kalau jalur berhenti (kena bahaya atau menabrak sisi blok)
     bool checkGhost(PlayerObject* ghost, CCPoint const& before) {
-        float half = 15.f * ghost->m_vehicleSize;
+        float half = (ghost->m_isDart ? 5.f : 15.f) * ghost->m_vehicleSize;
+        float inner = 4.5f * ghost->m_vehicleSize; // hitbox dalam untuk tabrakan samping
+        bool flying = ghost->m_isShip || ghost->m_isBird || ghost->m_isSwing ||
+            ghost->m_isBall || ghost->m_isSpider;
         CCPoint pos = ghost->getPosition();
 
         auto land = [&](float y) {
@@ -626,13 +629,30 @@ class $modify(MyPlayLayer, PlayLayer) {
             auto object = *it;
             CCRect rect = object->getObjectRect();
             CCRect body(pos.x - half, pos.y - half, half * 2.f, half * 2.f);
+
+            if (object->m_objectType != GameObjectType::Solid) {
+                float radius = object->m_objectRadius * std::abs(object->getScaleX());
+                if (radius > 0.f) { // gergaji: hitbox lingkaran
+                    CCPoint center = object->getPosition();
+                    float dx = center.x - std::clamp(center.x, body.getMinX(), body.getMaxX());
+                    float dy = center.y - std::clamp(center.y, body.getMinY(), body.getMaxY());
+                    if (dx * dx + dy * dy <= radius * radius) return false;
+                }
+                else if (body.intersectsRect(rect)) return false;
+                continue;
+            }
+
             if (!body.intersectsRect(rect)) continue;
-            if (object->m_objectType != GameObjectType::Solid) return false;
             if (ghost->m_isDart) return false;
 
-            if (before.y - half >= rect.getMaxY() - 10.f) land(rect.getMaxY() + half);
-            else if (before.y + half <= rect.getMinY() + 10.f) land(rect.getMinY() - half);
-            else return false;
+            bool fromTop = before.y - half >= rect.getMaxY() - 10.f;
+            bool fromBottom = before.y + half <= rect.getMinY() + 10.f;
+            if (fromTop && (flying || !ghost->m_isUpsideDown)) land(rect.getMaxY() + half);
+            else if (fromBottom && (flying || ghost->m_isUpsideDown)) land(rect.getMinY() - half);
+            else {
+                CCRect core(pos.x - inner, pos.y - inner, inner * 2.f, inner * 2.f);
+                if (core.intersectsRect(rect)) return false;
+            }
         }
         return true;
     }
