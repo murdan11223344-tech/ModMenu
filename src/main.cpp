@@ -838,7 +838,6 @@ class $modify(GJBaseGameLayer) {
     }
 
     void handleButton(bool down, int button, bool isPlayer1) {
-        void handleButton(bool down, int button, bool isPlayer1) {
         auto play = PlayLayer::get();
         if (play && static_cast<GJBaseGameLayer*>(play) == this) {
             // saat replay, sentuhan jari diabaikan
