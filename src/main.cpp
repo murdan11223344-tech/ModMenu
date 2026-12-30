@@ -645,7 +645,7 @@ class $modify(MyPlayLayer, PlayLayer) {
         fields->holdTime += dt;
         if (fields->holdTime < 0.25f) return; // ketukan biasa = 1 frame
         fields->held = true;
-        fields->holdSteps += dt * 240.f * 0.20f;
+        fields->holdSteps += dt * 120.f * 0.20f;
         if (fields->holdSteps >= 1.f) {
             fields->holdSteps = std::min(fields->holdSteps - 1.f, 1.f);
             this->stepForward();
@@ -838,7 +838,7 @@ class $modify(GJBaseGameLayer) {
                 if (!bot.pending) return; // game diam sampai tombol > ditekan
                 bot.pending = false;
                 bot.stepping = true;
-                GJBaseGameLayer::update(1.f / 240.f);
+                GJBaseGameLayer::update(1.f / 120.f);
                 bot.stepping = false;
                 return;
             }
@@ -850,7 +850,7 @@ class $modify(GJBaseGameLayer) {
         double result = GJBaseGameLayer::getModifiedDelta(dt);
         if (bot.stepping) {
             m_extraDelta = 0.0;
-            return 1.0 / 240.0 + 0.0000001; // tepat 1 frame fisika
+            return 1.0 / 120.0 + 0.0000001; // 1 langkah = 1/120 detik
         }
         return result;
     }
