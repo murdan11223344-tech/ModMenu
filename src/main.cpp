@@ -56,6 +56,7 @@ struct MacroInput {
     bool down;
     int button;
     bool player1;
+    float x = -1.f; // posisi pemain saat input, dipakai untuk start pos
 };
 
 enum class BotMode { Off, Record, Replay };
@@ -74,8 +75,15 @@ static struct Bot {
     bool stepping = false;    // sedang menjalankan 1 frame
     bool rewinding = false;   // sedang mundur 1 frame
     int speed = 10;           // speed hack dalam persepuluh (10 = 1.0x)
+    float tickX = 0.f;        // posisi pemain saat processCommands mulai
+    bool byPos = false;       // replay mengikuti posisi (mulai dari start pos)
+    bool restoreHeld = false; // tekan ulang tombol yang sedang tertahan
     bool speedOn = false;     // speed hack aktif atau tidak
 } bot;
+
+static float playerX(GJBaseGameLayer* layer) {
+    return layer && layer->m_player1 ? layer->m_player1->m_position.x : 0.f;
+}
 
 // buang input mulai dari frame ini, lalu lepas tombol yang masih tertahan
 static void cutInputs(unsigned int frame) {
@@ -85,8 +93,20 @@ static void cutInputs(unsigned int frame) {
     std::map<std::pair<int, bool>, bool> held;
     for (auto const& input : bot.inputs) held[{input.button, input.player1}] = input.down;
     for (auto const& [key, down] : held) {
-        if (down) bot.inputs.push_back({ frame, false, key.first, key.second });
+        if (down) bot.inputs.push_back({ frame, false, key.first, key.second, playerX(PlayLayer::get()) });
     }
+}
+
+// cari input berikutnya yang harus diputar
+static void seekMacro(GJBaseGameLayer* layer, unsigned int frame, bool startPos) {
+    // di start pos, frame mulai dari 0 lagi, jadi patokannya posisi pemain
+    bot.byPos = startPos && !bot.inputs.empty() && bot.inputs.front().x >= 0.f;
+    float x = playerX(layer);
+    bot.next = 0;
+    while (bot.next < bot.inputs.size() && (bot.byPos
+        ? bot.inputs[bot.next].x < x - 0.05f
+        : bot.inputs[bot.next].frame < frame)) bot.next++;
+    bot.restoreHeld = bot.byPos;
 }
 
 // fungsi file Geode menerima alamat dalam bentuk teks (std::string)
@@ -107,8 +127,9 @@ static void saveMacro() {
     if (bot.inputs.empty()) return notify("Belum ada rekaman");
 
     std::ostringstream out;
+    out.precision(9);
     for (auto const& input : bot.inputs) {
-        out << input.frame << ' ' << input.down << ' ' << input.button << ' ' << input.player1 << '\n';
+        out << input.frame << ' ' << input.down << ' ' << input.button << ' ' << input.player1 << ' ' << input.x << '\n';
     }
     auto folder = utils::file::createDirectoryAll(macroFolder());
     if (!folder || !utils::file::writeString(macroPath(), out.str())) {
@@ -123,8 +144,12 @@ static void loadMacro() {
 
     std::istringstream in(text.unwrap());
     std::vector<MacroInput> loaded;
-    MacroInput input;
-    while (in >> input.frame >> input.down >> input.button >> input.player1) {
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream row(line);
+        MacroInput input;
+        if (!(row >> input.frame >> input.down >> input.button >> input.player1)) continue;
+        if (!(row >> input.x)) input.x = -1.f; // macro lama belum menyimpan posisi
         loaded.push_back(input);
     }
     bot.inputs = std::move(loaded);
@@ -737,8 +762,7 @@ class $modify(MyPlayLayer, PlayLayer) {
         m_gameState.m_currentProgress = frame;
 
         if (bot.mode == BotMode::Record) cutInputs(frame);
-        bot.next = 0;
-        while (bot.next < bot.inputs.size() && bot.inputs[bot.next].frame < frame) bot.next++;
+        seekMacro(this, frame, m_startPosObject != nullptr);
         this->drawTrajectory();
     }
 
@@ -828,8 +852,7 @@ class $modify(MyPlayLayer, PlayLayer) {
         // frame sekarang: 0, atau frame checkpoint di practice mode
         auto frame = m_gameState.m_currentProgress;
         if (bot.mode == BotMode::Record && !bot.rewinding) cutInputs(frame);
-        bot.next = 0;
-        while (bot.next < bot.inputs.size() && bot.inputs[bot.next].frame < frame) bot.next++;
+        seekMacro(this, frame, m_startPosObject != nullptr);
     }
 
     void levelComplete() {
@@ -887,7 +910,7 @@ class $modify(LevelEditorLayer) {
         bot.resetting = false;
         editorStart = m_gameState.m_currentProgress;
         if (bot.mode == BotMode::Record) cutInputs(0); // rekam dari awal
-        bot.next = 0;
+        seekMacro(this, 0, playerX(this) > 30.f);
     }
 };
 
@@ -911,6 +934,7 @@ class $modify(EditorPauseLayer) {
         handleTouchPriority(this); // supaya tombolnya bisa ditekan
     }
 };
+
 class $modify(GJBaseGameLayer) {
     void update(float dt) {
         auto play = PlayLayer::get();
@@ -944,7 +968,8 @@ class $modify(GJBaseGameLayer) {
             if (bot.mode == BotMode::Record) {
                 // catat frame yang sama dengan yang dicek saat replay
                 unsigned int frame = bot.inCommands ? bot.tick : botFrame(this);
-                bot.inputs.push_back({ frame, down, button, isPlayer1 });
+                float x = bot.inCommands ? bot.tickX : playerX(this);
+                bot.inputs.push_back({ frame, down, button, isPlayer1, x });
             }
         }
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
@@ -960,9 +985,27 @@ class $modify(GJBaseGameLayer) {
         if (bot.mode != BotMode::Off || bot.stepper) m_clickBetweenSteps = false;
 
         bot.tick = botFrame(this);
+        bot.tickX = playerX(this);
         if (bot.mode == BotMode::Replay) {
             if (auto play = PlayLayer::get()) static_cast<MyPlayLayer*>(play)->markBotUsed();
-            while (bot.next < bot.inputs.size() && bot.inputs[bot.next].frame <= bot.tick) {
+            // mulai dari start pos: tekan lagi tombol yang seharusnya sedang ditahan
+            if (bot.restoreHeld) {
+                bot.restoreHeld = false;
+                std::map<std::pair<int, bool>, bool> held;
+                for (size_t i = 0; i < bot.next; i++) {
+                    held[{bot.inputs[i].button, bot.inputs[i].player1}] = bot.inputs[i].down;
+                }
+                for (auto const& [key, down] : held) {
+                    if (!down) continue;
+                    bot.injecting = true;
+                    this->handleButton(true, key.first, key.second);
+                    bot.injecting = false;
+                }
+            }
+
+            while (bot.next < bot.inputs.size() && (bot.byPos
+                ? bot.inputs[bot.next].x <= bot.tickX + 0.05f
+                : bot.inputs[bot.next].frame <= bot.tick)) {
                 auto input = bot.inputs[bot.next++];
                 bot.injecting = true;
                 this->handleButton(input.down, input.button, input.player1);
