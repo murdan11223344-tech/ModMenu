@@ -69,7 +69,20 @@ static struct Bot {
     bool stepper = false;     // frame stepper aktif
     bool pending = false;     // diminta maju 1 frame
     bool stepping = false;    // sedang menjalankan 1 frame
+    bool rewinding = false;   // sedang mundur 1 frame
 } bot;
+
+// buang input mulai dari frame ini, lalu lepas tombol yang masih tertahan
+static void cutInputs(unsigned int frame) {
+    std::erase_if(bot.inputs, [frame](MacroInput const& input) {
+        return input.frame >= frame;
+    });
+    std::map<std::pair<int, bool>, bool> held;
+    for (auto const& input : bot.inputs) held[{input.button, input.player1}] = input.down;
+    for (auto const& [key, down] : held) {
+        if (down) bot.inputs.push_back({ frame, false, key.first, key.second });
+    }
+}
 
 // fungsi file Geode menerima alamat dalam bentuk teks (std::string)
 static std::string macroFolder() {
@@ -672,15 +685,13 @@ class $modify(MyPlayLayer, PlayLayer) {
         bot.pending = false;
         this->stopActionByTag(16); // batalkan respawn otomatis
         this->storeCheckpoint(checkpoint);
+        bot.rewinding = true;
         this->resetLevel();
+        bot.rewinding = false;
         this->removeCheckpoint(false);
         m_gameState.m_currentProgress = frame;
 
-        if (bot.mode == BotMode::Record) {
-            std::erase_if(bot.inputs, [frame](MacroInput const& input) {
-                return input.frame >= frame;
-            });
-        }
+        if (bot.mode == BotMode::Record) cutInputs(frame);
         bot.next = 0;
         while (bot.next < bot.inputs.size() && bot.inputs[bot.next].frame < frame) bot.next++;
         this->drawTrajectory();
@@ -771,11 +782,7 @@ class $modify(MyPlayLayer, PlayLayer) {
 
         // frame sekarang: 0, atau frame checkpoint di practice mode
         auto frame = m_gameState.m_currentProgress;
-        if (bot.mode == BotMode::Record && !bot.stepper) {
-            std::erase_if(bot.inputs, [frame](MacroInput const& input) {
-                return input.frame >= frame;
-            });
-        }
+        if (bot.mode == BotMode::Record && !bot.rewinding) cutInputs(frame);
         bot.next = 0;
         while (bot.next < bot.inputs.size() && bot.inputs[bot.next].frame < frame) bot.next++;
     }
