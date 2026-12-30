@@ -11,6 +11,7 @@
 #include <Geode/modify/CCTransitionScene.hpp>
 #include <Geode/modify/CCDirector.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/CCScheduler.hpp>
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/ui/Notification.hpp>
 #include <Geode/utils/file.hpp>
@@ -70,6 +71,7 @@ static struct Bot {
     bool pending = false;     // diminta maju 1 frame
     bool stepping = false;    // sedang menjalankan 1 frame
     bool rewinding = false;   // sedang mundur 1 frame
+    int speed = 10;           // speed hack dalam persepuluh (10 = 1.0x)
 } bot;
 
 // buang input mulai dari frame ini, lalu lepas tombol yang masih tertahan
@@ -344,12 +346,12 @@ protected:
         m_nameInput->setCommonFilter(geode::CommonFilter::Alphanumeric);
         m_nameInput->setString(bot.name);
         m_nameInput->setCallback([](std::string const& value) { bot.name = value; });
-        m_nameInput->setPosition({282.f, 165.f});
+        m_nameInput->setPosition({282.f, 180.f});
         m_botPage->addChild(m_nameInput);
 
-        this->addSaved("Show Trajectory", "show-trajectory", 150.f, 55.f);
+        this->addSaved("Show Trajectory", "show-trajectory", 150.f, 94.f);
 
-        this->addRow("Frame Stepper", bot.stepper, 300.f, 55.f, [this](bool value) {
+        this->addRow("Frame Stepper", bot.stepper, 300.f, 94.f, [this](bool value) {
             bot.stepper = value;
             bot.pending = false;
             if (!value) return;
@@ -359,10 +361,24 @@ protected:
             }
         });
 
-        this->addSmallButton("Save Macro", 222.f, 105.f, [] { saveMacro(); });
-        this->addSmallButton("Load Macro", 342.f, 105.f, [this] {
+        this->addSmallButton("Save Macro", 222.f, 137.f, [] { saveMacro(); });
+        this->addSmallButton("Load Macro", 342.f, 137.f, [this] {
             MacroList::create([this] { m_nameInput->setString(bot.name); })->show();
         });
+
+        // speed hack: < kurangi 0.1, > tambah 0.1
+        auto speedText = CCLabelBMFont::create("", "bigFont.fnt");
+        speedText->setPosition({282.f, 46.f});
+        m_botPage->addChild(speedText);
+        auto change = [speedText](int step) {
+            bot.speed = std::clamp(bot.speed + step, 1, 50); // 0.1x sampai 5.0x
+            auto text = fmt::format("Speed: {:.1f}x", bot.speed / 10.f);
+            speedText->setString(text.c_str());
+            speedText->limitLabelWidth(130.f, 0.5f, 0.1f);
+        };
+        change(0);
+        this->addSmallButton("<", 190.f, 46.f, [change] { change(-1); });
+        this->addSmallButton(">", 374.f, 46.f, [change] { change(1); });
     }
 
     bool init() {
@@ -433,8 +449,8 @@ class $modify(MyPauseLayer, PauseLayer) {
         auto menu = CCMenu::create();
         menu->setPosition({0.f, 0.f});
         this->addChild(menu, 100);
-             
-             // tombol kotak ukuran 52 x 52
+
+        // tombol kotak ukuran 52 x 52
         auto sprite = cocos2d::extension::CCScale9Sprite::create("GJ_button_01.png");
         sprite->setContentSize({52.f, 52.f});
         auto text = CCLabelBMFont::create("Mod", "goldFont.fnt");
@@ -747,7 +763,7 @@ class $modify(MyPlayLayer, PlayLayer) {
         this->updateShipTrail(m_player1);
         this->updateShipTrail(m_player2);
         this->drawTrajectory();
-        
+
         if (cfg.noTrail) {
             if (m_player1) this->setTrail(m_player1, m_player1->m_isShip);
             if (m_player2) this->setTrail(m_player2, m_player2->m_isShip);
@@ -953,5 +969,28 @@ class $modify(CCDirector) {
         }
 
         CCDirector::drawScene();
+    }
+};
+
+// ===================== SPEED HACK =====================
+class $modify(CCScheduler) {
+    void update(float dt) {
+        // hanya saat bermain; menu, pause, dan frame stepper tetap normal
+        auto play = PlayLayer::get();
+        float speed = 1.f;
+        if (play && !play->m_isPaused && !bot.stepper) speed = bot.speed / 10.f;
+
+        // musik ikut dipercepat / diperlambat
+        static float pitch = 1.f;
+        if (speed != pitch) {
+            if (auto music = FMODAudioEngine::get()->m_backgroundMusicChannel) {
+                music->setPitch(speed);
+            }
+            pitch = speed;
+        }
+
+        // safe mode: rekor tidak disimpan
+        if (speed != 1.f) static_cast<MyPlayLayer*>(play)->markBotUsed();
+        CCScheduler::update(dt * speed);
     }
 };
