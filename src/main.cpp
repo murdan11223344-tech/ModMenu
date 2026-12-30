@@ -62,6 +62,8 @@ static struct Bot {
     std::vector<MacroInput> inputs;
     size_t next = 0;          // input berikutnya yang diputar
     bool injecting = false;   // input ini berasal dari bot
+    bool inCommands = false;  // sedang di dalam processCommands
+    unsigned int tick = 0;    // frame saat processCommands mulai
     bool resetting = false;
     std::string name = "macro1";
     bool stepper = false;     // frame stepper aktif
@@ -836,12 +838,15 @@ class $modify(GJBaseGameLayer) {
     }
 
     void handleButton(bool down, int button, bool isPlayer1) {
+        void handleButton(bool down, int button, bool isPlayer1) {
         auto play = PlayLayer::get();
         if (play && static_cast<GJBaseGameLayer*>(play) == this) {
             // saat replay, sentuhan jari diabaikan
             if (bot.mode == BotMode::Replay && !bot.injecting && !bot.resetting) return;
             if (bot.mode == BotMode::Record) {
-                bot.inputs.push_back({ m_gameState.m_currentProgress, down, button, isPlayer1 });
+                // catat frame yang sama dengan yang dicek saat replay
+                unsigned int frame = bot.inCommands ? bot.tick : m_gameState.m_currentProgress;
+                bot.inputs.push_back({ frame, down, button, isPlayer1 });
             }
         }
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
@@ -849,16 +854,28 @@ class $modify(GJBaseGameLayer) {
 
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         auto play = PlayLayer::get();
-        if (play && static_cast<GJBaseGameLayer*>(play) == this && bot.mode == BotMode::Replay) {
+        if (!play || static_cast<GJBaseGameLayer*>(play) != this) {
+            GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+            return;
+        }
+
+        // Click Between Steps bawaan game bikin bot tidak akurat
+        if (bot.mode != BotMode::Off || bot.stepper) m_clickBetweenSteps = false;
+
+        bot.tick = m_gameState.m_currentProgress;
+        if (bot.mode == BotMode::Replay) {
             static_cast<MyPlayLayer*>(play)->markBotUsed();
-            while (bot.next < bot.inputs.size() && bot.inputs[bot.next].frame <= m_gameState.m_currentProgress) {
+            while (bot.next < bot.inputs.size() && bot.inputs[bot.next].frame <= bot.tick) {
                 auto input = bot.inputs[bot.next++];
                 bot.injecting = true;
                 this->handleButton(input.down, input.button, input.player1);
                 bot.injecting = false;
             }
         }
+
+        bot.inCommands = true;
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+        bot.inCommands = false;
     }
 };
 
