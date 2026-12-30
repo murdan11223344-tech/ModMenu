@@ -390,7 +390,13 @@ protected:
         auto tabs = CCMenu::create();
         tabs->setPosition({0.f, 0.f});
         m_mainLayer->addChild(tabs);
-        m_playerTab = this->addTab(tabs, "Player", 212.f, 0);
+        m_playerTab = this->addTab(tabs, "Global", 212.f, 0);
+        m_playerTab->getParent()->setPositionX(76.f); // geser supaya muat ikon
+        if (auto globe = CCSprite::createWithSpriteFrameName("geode.loader/globe.png")) {
+            globe->setScale(18.f / globe->getContentSize().width);
+            globe->setPosition({33.f, 212.f});
+            m_mainLayer->addChild(globe, 1);
+        }
         m_botTab = this->addTab(tabs, "Replay Bot", 131.f, 1);
 
         this->startPage(m_playerPage);
