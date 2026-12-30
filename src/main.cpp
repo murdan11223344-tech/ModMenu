@@ -377,9 +377,9 @@ protected:
             speedText->limitLabelWidth(130.f, 0.5f, 0.1f);
         };
         change(0);
-        this->addSmallButton("<", 190.f, 46.f, [change] { change(-1); });
-        this->addSmallButton(">", 374.f, 46.f, [change] { change(1); });
-        this->addSmallButton("1x", 420.f, 46.f, [change] { change(10 - bot.speed); });
+        this->addSmallButton("Normal", 190.f, 46.f, [change] { change(10 - bot.speed); });
+        this->addSmallButton("<", 374.f, 46.f, [change] { change(-1); });
+        this->addSmallButton(">", 420.f, 46.f, [change] { change(1); });
     }
 
     bool init() {
