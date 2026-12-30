@@ -7,7 +7,7 @@
     "developer": "Pemain",
     "description": "Mod menu di layar pause",
     "settings": {
-         "fps-limit": {
+        "fps-limit": {
             "type": "int", "name": "Batas FPS",
             "default": 120, "min": 30, "max": 120,
             "control": { "slider": true }
