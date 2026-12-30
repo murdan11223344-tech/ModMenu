@@ -12,6 +12,8 @@
 #include <Geode/modify/CCDirector.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/CCScheduler.hpp>
+#include <Geode/modify/LevelEditorLayer.hpp>
+#include <Geode/modify/EditorPauseLayer.hpp>
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/ui/Notification.hpp>
 #include <Geode/utils/file.hpp>
@@ -861,6 +863,54 @@ class $modify(MyPlayLayer, PlayLayer) {
     }
 };
 
+// ===================== REPLAY BOT DI EDITOR =====================
+static unsigned int editorStart = 0; // frame saat playtest dimulai
+
+static bool botActive(GJBaseGameLayer* layer) {
+    auto play = PlayLayer::get();
+    if (play && static_cast<GJBaseGameLayer*>(play) == layer) return true;
+    auto editor = LevelEditorLayer::get();
+    return editor && static_cast<GJBaseGameLayer*>(editor) == layer &&
+        editor->m_playbackMode == PlaybackMode::Playing;
+}
+
+static unsigned int botFrame(GJBaseGameLayer* layer) {
+    auto editor = LevelEditorLayer::get();
+    bool inEditor = editor && static_cast<GJBaseGameLayer*>(editor) == layer;
+    return layer->m_gameState.m_currentProgress - (inEditor ? editorStart : 0);
+}
+
+class $modify(LevelEditorLayer) {
+    void onPlaytest() {
+        bot.resetting = true;
+        LevelEditorLayer::onPlaytest();
+        bot.resetting = false;
+        editorStart = m_gameState.m_currentProgress;
+        if (bot.mode == BotMode::Record) cutInputs(0); // rekam dari awal
+        bot.next = 0;
+    }
+};
+
+// tombol Mod di menu pause editor
+class $modify(EditorPauseLayer) {
+    void customSetup() {
+        EditorPauseLayer::customSetup();
+        auto size = CCDirector::get()->getWinSize();
+
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        this->addChild(menu, 100);
+
+        auto sprite = ButtonSprite::create("Mod");
+        sprite->setScale(0.7f);
+        auto button = CCMenuItemExt::createSpriteExtra(sprite, [](auto) {
+            ModMenu::create()->show();
+        });
+        button->setPosition({36.f, size.height * 0.43f});
+        menu->addChild(button);
+        handleTouchPriority(this); // supaya tombolnya bisa ditekan
+    }
+};
 class $modify(GJBaseGameLayer) {
     void update(float dt) {
         auto play = PlayLayer::get();
@@ -888,13 +938,12 @@ class $modify(GJBaseGameLayer) {
     }
 
     void handleButton(bool down, int button, bool isPlayer1) {
-        auto play = PlayLayer::get();
-        if (play && static_cast<GJBaseGameLayer*>(play) == this) {
+        if (botActive(this)) {
             // saat replay, sentuhan jari diabaikan
             if (bot.mode == BotMode::Replay && !bot.injecting && !bot.resetting) return;
             if (bot.mode == BotMode::Record) {
                 // catat frame yang sama dengan yang dicek saat replay
-                unsigned int frame = bot.inCommands ? bot.tick : m_gameState.m_currentProgress;
+                unsigned int frame = bot.inCommands ? bot.tick : botFrame(this);
                 bot.inputs.push_back({ frame, down, button, isPlayer1 });
             }
         }
@@ -902,8 +951,7 @@ class $modify(GJBaseGameLayer) {
     }
 
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
-        auto play = PlayLayer::get();
-        if (!play || static_cast<GJBaseGameLayer*>(play) != this) {
+        if (!botActive(this)) {
             GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
             return;
         }
@@ -911,9 +959,9 @@ class $modify(GJBaseGameLayer) {
         // Click Between Steps bawaan game bikin bot tidak akurat
         if (bot.mode != BotMode::Off || bot.stepper) m_clickBetweenSteps = false;
 
-        bot.tick = m_gameState.m_currentProgress;
+        bot.tick = botFrame(this);
         if (bot.mode == BotMode::Replay) {
-            static_cast<MyPlayLayer*>(play)->markBotUsed();
+            if (auto play = PlayLayer::get()) static_cast<MyPlayLayer*>(play)->markBotUsed();
             while (bot.next < bot.inputs.size() && bot.inputs[bot.next].frame <= bot.tick) {
                 auto input = bot.inputs[bot.next++];
                 bot.injecting = true;
