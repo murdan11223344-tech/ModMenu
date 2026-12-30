@@ -24,7 +24,7 @@ using namespace geode::prelude;
 
 // Pengaturan disimpan di memori supaya tidak dibaca ulang tiap frame
 static struct Config {
-    bool noTransition, noGlow, noTrail, noPulse, noDeath, noFlash, customDelay, limitFps, noParticle, noOrbPulse, trajectory;
+     bool noTransition, noGlow, noTrail, noPulse, noDeath, noFlash, customDelay, limitFps, noOrbPulse, trajectory;
 } cfg;
 
 static bool saved(char const* key) {
@@ -35,7 +35,7 @@ static void loadConfig() {
     cfg = {
         saved("no-transition"), saved("no-glow"), saved("no-trail"),
         saved("no-pulse"), saved("no-death"), saved("no-flash"), saved("custom-delay"),
-        saved("limit-fps"), saved("no-particle"), saved("no-orb-pulse"), saved("show-trajectory")
+        saved("limit-fps"), saved("no-orb-pulse"), saved("show-trajectory")
     };
 }
 
@@ -383,7 +383,6 @@ protected:
         this->addSaved("No Death Effect", "no-death", right, top - gap * 2);
         this->addSaved("No Respawn Flash", "no-flash", right, top - gap * 3);
         this->addSaved("Atur Respawn Delay", "custom-delay", right, top - gap * 4);
-        this->addSaved("No Particle Icon", "no-particle", left, top - gap * 4);
         this->addSaved("No Orb Pulse", "no-orb-pulse", right, top - gap * 5);
 
         auto sprite = ButtonSprite::create("Atur Delay & FPS");
@@ -434,7 +433,6 @@ class $modify(MyPauseLayer, PauseLayer) {
 class $modify(MyPlayLayer, PlayLayer) {
     struct Fields {
         bool hidTrail = false;
-        bool hidParticle = false;
         bool botUsed = false; // attempt ini memakai replay atau trajectory
         CCDrawNode* line = nullptr;
         std::vector<GameObject*> obstacles; // blok dan bahaya di level
@@ -499,23 +497,6 @@ class $modify(MyPlayLayer, PlayLayer) {
         bool doubled = cfg.noTrail && player->m_isShip; // trail ship 2x panjang
         this->setLength(player->m_regularTrail, doubled);
         this->setLength(player->m_shipStreak, doubled);
-    }
-
-    void setParticles(PlayerObject* player, bool hide) {
-        if (!player) return;
-        // ship dan UFO tetap punya partikel
-        bool visible = !hide || player->m_isShip || player->m_isBird;
-        CCParticleSystemQuad* list[] = {
-            player->m_playerGroundParticles, player->m_trailingParticles,
-            player->m_shipClickParticles, player->m_vehicleGroundParticles,
-            player->m_ufoClickParticles, player->m_robotBurstParticles,
-            player->m_dashParticles, player->m_swingBurstParticles1,
-            player->m_swingBurstParticles2, player->m_landParticles0,
-            player->m_landParticles1
-        };
-        for (auto particle : list) {
-            if (particle) particle->setVisible(visible);
-        }
     }
 
     void copyState(PlayerObject* from, PlayerObject* to) {
@@ -736,13 +717,7 @@ class $modify(MyPlayLayer, PlayLayer) {
         this->updateShipTrail(m_player1);
         this->updateShipTrail(m_player2);
         this->drawTrajectory();
-
-        if (cfg.noParticle || m_fields->hidParticle) {
-            this->setParticles(m_player1, cfg.noParticle);
-            this->setParticles(m_player2, cfg.noParticle);
-            m_fields->hidParticle = cfg.noParticle;
-        }
-
+        
         if (cfg.noTrail) {
             if (m_player1) this->setTrail(m_player1, m_player1->m_isShip);
             if (m_player2) this->setTrail(m_player2, m_player2->m_isShip);
