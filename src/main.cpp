@@ -418,13 +418,18 @@ class $modify(MyPauseLayer, PauseLayer) {
         auto menu = CCMenu::create();
         menu->setPosition({0.f, 0.f});
         this->addChild(menu, 100);
-
-        auto sprite = ButtonSprite::create("Mod");
-        sprite->setScale(0.7f);
+             
+             // tombol kotak ukuran 52 x 52
+        auto sprite = cocos2d::extension::CCScale9Sprite::create("GJ_button_01.png");
+        sprite->setContentSize({52.f, 52.f});
+        auto text = CCLabelBMFont::create("Mod", "goldFont.fnt");
+        text->limitLabelWidth(40.f, 0.7f, 0.1f);
+        text->setPosition({26.f, 28.f});
+        sprite->addChild(text);
         auto button = CCMenuItemExt::createSpriteExtra(sprite, [](auto) {
             ModMenu::create()->show();
         });
-        button->setPosition({35.f, size.height * 0.75f});
+        button->setPosition({36.f, size.height * 0.43f});
         menu->addChild(button);
     }
 };
