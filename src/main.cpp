@@ -614,13 +614,25 @@ class $modify(MyPlayLayer, PlayLayer) {
             else ghost->releaseButton(PlayerButton::Jump);
 
             ccColor4F color = i == 0 ? ccColor4F{0.f, 1.f, 0.f, 1.f} : ccColor4F{1.f, 0.f, 0.f, 1.f};
-            for (int step = 0; step < 240; step++) {
+            for (int step = 0; step < 312; step++) {
                 CCPoint before = ghost->getPosition();
                 ghost->update(0.25f);
                 bool alive = this->checkGhost(ghost, before);
                 fields->line->drawSegment(before, ghost->getPosition(), 0.6f, color);
                 if (!alive) break;
             }
+
+            // kotak di ujung garis: posisi pemain di akhir prediksi
+            CCPoint end = ghost->getPosition();
+            auto box = [&](float half, ccColor4F const& fill, ccColor4F const& border) {
+                CCPoint points[4] = {
+                    {end.x - half, end.y - half}, {end.x + half, end.y - half},
+                    {end.x + half, end.y + half}, {end.x - half, end.y + half}
+                };
+                fields->line->drawPolygon(points, 4, fill, 0.5f, border);
+            };
+            box(15.f * ghost->m_vehicleSize, {1.f, 0.2f, 0.8f, 1.f}, {1.f, 0.f, 0.2f, 1.f});
+            box(4.f * ghost->m_vehicleSize, {1.f, 1.f, 1.f, 1.f}, {0.f, 1.f, 0.4f, 1.f});
         }
     }
 
