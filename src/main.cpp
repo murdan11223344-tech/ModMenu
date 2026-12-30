@@ -614,9 +614,9 @@ class $modify(MyPlayLayer, PlayLayer) {
             else ghost->releaseButton(PlayerButton::Jump);
 
             ccColor4F color = i == 0 ? ccColor4F{0.f, 1.f, 0.f, 1.f} : ccColor4F{1.f, 0.f, 0.f, 1.f};
-            for (int step = 0; step < 120; step++) {
+            for (int step = 0; step < 240; step++) {
                 CCPoint before = ghost->getPosition();
-                ghost->update(0.5f);
+                ghost->update(0.25f);
                 bool alive = this->checkGhost(ghost, before);
                 fields->line->drawSegment(before, ghost->getPosition(), 0.6f, color);
                 if (!alive) break;
@@ -646,7 +646,7 @@ class $modify(MyPlayLayer, PlayLayer) {
         fields->holdTime += dt;
         if (fields->holdTime < 0.25f) return; // ketukan biasa = 1 frame
         fields->held = true;
-        fields->holdSteps += dt * 120.f * 0.20f;
+        fields->holdSteps += dt * 240.f * 0.20f;
         if (fields->holdSteps >= 1.f) {
             fields->holdSteps = std::min(fields->holdSteps - 1.f, 1.f);
             this->stepForward();
@@ -827,7 +827,7 @@ class $modify(GJBaseGameLayer) {
                 if (!bot.pending) return; // game diam sampai tombol > ditekan
                 bot.pending = false;
                 bot.stepping = true;
-                GJBaseGameLayer::update(1.f / 120.f);
+                GJBaseGameLayer::update(1.f / 240.f);
                 bot.stepping = false;
                 return;
             }
@@ -839,7 +839,7 @@ class $modify(GJBaseGameLayer) {
         double result = GJBaseGameLayer::getModifiedDelta(dt);
         if (bot.stepping) {
             m_extraDelta = 0.0;
-            return 1.0 / 120.0 + 0.0000001; // 1 langkah = 1/120 detik
+            return 1.0 / 240.0 + 0.0000001; // 1 langkah = 1/240 detik
         }
         return result;
     }
