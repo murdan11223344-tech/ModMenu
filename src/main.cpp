@@ -942,10 +942,19 @@ class $modify(GJBaseGameLayer) {
             static_cast<MyPlayLayer*>(play)->updateStepper(dt);
             if (bot.stepper) {
                 if (!bot.pending) return; // game diam sampai tombol > ditekan
-                bot.pending = false;
+                               bot.pending = false;
                 bot.stepping = true;
+                auto before = m_gameState.m_currentProgress;
                 GJBaseGameLayer::update(1.f / 240.f);
                 bot.stepping = false;
+
+                // setelah mundur, game bisa melewatkan langkah pertama: ulangi
+                static int retries = 0;
+                if (m_gameState.m_currentProgress == before && retries < 3) {
+                    retries++;
+                    bot.pending = true;
+                }
+                else retries = 0;
                 return;
             }
         }
