@@ -379,6 +379,7 @@ protected:
         change(0);
         this->addSmallButton("<", 190.f, 46.f, [change] { change(-1); });
         this->addSmallButton(">", 374.f, 46.f, [change] { change(1); });
+        this->addSmallButton("1x", 420.f, 46.f, [change] { change(10 - bot.speed); });
     }
 
     bool init() {
