@@ -700,6 +700,8 @@ class $modify(MyPlayLayer, PlayLayer) {
         sprite->setOpacity(170);
         auto button = CCMenuItemExt::createSpriteExtra(sprite, [action](auto) { action(); });
         button->setPosition(position);
+                 button->setScale(2.f);     // tombol 2x lebih besar
+        button->m_baseScale = 2.f; // tetap 2x setelah ditekan
         menu->addChild(button);
         return button;
     }
@@ -784,8 +786,8 @@ class $modify(MyPlayLayer, PlayLayer) {
             auto menu = CCMenu::create();
             menu->setPosition({0.f, 0.f});
             float y = size.height * 0.55f;
-            this->addStepButton(menu, "<", {size.width - 100.f, y}, [this] { this->stepBack(); });
-            fields->forward = this->addStepButton(menu, ">", {size.width - 40.f, y}, [this] {
+                        this->addStepButton(menu, "<", {size.width - 130.f, y}, [this] { this->stepBack(); });
+                        fields->forward = this->addStepButton(menu, ">", {size.width - 50.f, y}, [this] {
                 // setelah ditahan, saat dilepas jangan maju 1 frame lagi
                 if (!m_fields->held) this->stepForward();
             });
