@@ -385,7 +385,7 @@ protected:
         this->addSaved("No Death Effect", "no-death", right, top - gap * 2);
         this->addSaved("No Respawn Flash", "no-flash", right, top - gap * 3);
         this->addSaved("Atur Respawn Delay", "custom-delay", right, top - gap * 4);
-        this->addSaved("No Orb Pulse", "no-orb-pulse", right, top - gap * 5);
+        this->addSaved("No Orb Pulse", "no-orb-pulse", left, top - gap * 4);
 
         auto sprite = ButtonSprite::create("Atur Delay & FPS");
         sprite->setScale(0.6f);
