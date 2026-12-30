@@ -279,9 +279,14 @@ protected:
     }
 
     CCLabelBMFont* addTab(CCMenu* menu, char const* title, float y, int page) {
+        // area tombol seukuran kotak kategori, bukan cuma tulisannya
+        auto area = CCNode::create();
+        area->setContentSize({105.f, 78.f});
         auto label = CCLabelBMFont::create(title, "goldFont.fnt");
         label->limitLabelWidth(92.f, 0.7f, 0.1f);
-        auto button = CCMenuItemExt::createSpriteExtra(label, [this, page](auto) {
+        label->setPosition({52.5f, 39.f});
+        area->addChild(label);
+        auto button = CCMenuItemExt::createSpriteExtra(area, [this, page](auto) {
             this->showPage(page);
         });
         button->setPosition({65.f, y});
@@ -391,11 +396,11 @@ protected:
         tabs->setPosition({0.f, 0.f});
         m_mainLayer->addChild(tabs);
         m_playerTab = this->addTab(tabs, "Global", 212.f, 0);
-        m_playerTab->getParent()->setPositionX(76.f); // geser supaya muat ikon
+        m_playerTab->setPositionX(63.5f); // geser supaya muat ikon
         if (auto globe = CCSprite::createWithSpriteFrameName("geode.loader/globe.png")) {
             globe->setScale(18.f / globe->getContentSize().width);
-            globe->setPosition({33.f, 212.f});
-            m_mainLayer->addChild(globe, 1);
+            globe->setPosition({20.5f, 39.f});
+            m_playerTab->getParent()->addChild(globe);
         }
         m_botTab = this->addTab(tabs, "Replay Bot", 131.f, 1);
 
