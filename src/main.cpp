@@ -72,6 +72,7 @@ static struct Bot {
     bool stepping = false;    // sedang menjalankan 1 frame
     bool rewinding = false;   // sedang mundur 1 frame
     int speed = 10;           // speed hack dalam persepuluh (10 = 1.0x)
+    bool speedOn = false;     // speed hack aktif atau tidak
 } bot;
 
 // buang input mulai dari frame ini, lalu lepas tombol yang masih tertahan
@@ -382,7 +383,9 @@ protected:
             speedText->limitLabelWidth(130.f, 0.5f, 0.1f);
         };
         change(0);
-        this->addSmallButton("Normal", 190.f, 46.f, [change] { change(10 - bot.speed); });
+        this->addRow("Speed", bot.speedOn, 150.f, 46.f, [](bool value) {
+            bot.speedOn = value;
+        });
         this->addSmallButton("<", 374.f, 46.f, [change] { change(-1); });
         this->addSmallButton(">", 420.f, 46.f, [change] { change(1); });
     }
@@ -990,7 +993,7 @@ class $modify(CCScheduler) {
         // hanya saat bermain; menu, pause, dan frame stepper tetap normal
         auto play = PlayLayer::get();
         float speed = 1.f;
-        if (play && !play->m_isPaused && !bot.stepper) speed = bot.speed / 10.f;
+        if (play && !play->m_isPaused && !bot.stepper && bot.speedOn) speed = bot.speed / 10.f;
 
         // musik ikut dipercepat / diperlambat
         static float pitch = 1.f;
