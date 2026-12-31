@@ -7,6 +7,7 @@
 #include <Geode/modify/CCParticleBatchNode.hpp>
 #include <Geode/binding/RingObject.hpp>
 #include <Geode/binding/GameManager.hpp>
+#include <Geode/binding/PointNode.hpp>
 #include <Geode/binding/UILayer.hpp>
 #include <Geode/binding/CheckpointObject.hpp>
 #include <Geode/binding/FMODAudioEngine.hpp>
@@ -21,6 +22,7 @@
 #include <Geode/utils/file.hpp>
 #include <sstream>
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <chrono>
 #include <thread>
@@ -974,82 +976,120 @@ static unsigned int botFrame(GJBaseGameLayer* layer) {
 }
 
 class $modify(LevelEditorLayer) {
-    // trail ship & wave saat playtest, digambar sendiri oleh mod
+    // trail ship & wave saat playtest, memakai trail asli milik game
     struct Fields {
-        CCDrawNode* trail = nullptr;
-        CCPoint last[2];
-        bool has[2] = { false, false }; // titik terakhir sudah ada?
+        CCPoint last[2];                  // posisi frame sebelumnya
+        float slope[2] = { 0.f, 0.f };    // arah gerak wave sebelumnya
+        bool wave[2] = { false, false };  // sedang jadi wave?
+        bool ship[2] = { false, false };  // sedang jadi ship?
     };
 
-    void clearTrail() {
-        auto fields = m_fields.self();
-        if (fields->trail) fields->trail->removeFromParent();
-        fields->trail = nullptr;
-        fields->has[0] = fields->has[1] = false;
-        for (auto player : { m_player1, m_player2 }) {
-            if (player && player->m_waveTrail) player->m_waveTrail->setVisible(true);
+    // hapus semua trail milik satu pemain
+    static void removeTrail(PlayerObject* player) {
+        if (!player) return;
+        if (auto trail = player->m_waveTrail) {
+            if (trail->m_pointArray) trail->m_pointArray->removeAllObjects();
+            trail->clear();
+        }
+        for (auto streak : { player->m_regularTrail, player->m_shipStreak }) {
+            if (!streak) continue;
+            streak->stopStroke();
+            streak->reset();
         }
     }
 
-    void drawTrail(PlayerObject* player, int index) {
+    void clearTrail() {
         auto fields = m_fields.self();
-        bool wave = player && player->m_isDart;
-        bool ship = player && player->m_isShip;
-        if ((!wave && !ship) || player->m_isDead) {
-            fields->has[index] = false;
-            return;
-        }
-        // trail bawaan disembunyikan supaya tidak dobel
-        if (player->m_waveTrail) player->m_waveTrail->setVisible(false);
-        if (ship && player->m_regularTrail) player->m_regularTrail->setVisible(false);
-        if (ship && player->m_shipStreak) player->m_shipStreak->setVisible(false);
+        for (auto player : { m_player1, m_player2 }) removeTrail(player);
+        fields->wave[0] = fields->wave[1] = false;
+        fields->ship[0] = fields->ship[1] = false;
+    }
 
-        float size = player->m_vehicleSize; // ikon mini lebih kecil
+    void updateWave(PlayerObject* player, int index, float dt) {
+        auto fields = m_fields.self();
+        auto trail = player->m_waveTrail;
+        if (!trail || !trail->m_pointArray) return;
         CCPoint point = player->getPosition();
-        if (ship) point.x -= 12.f * size; // keluar dari belakang ship
 
-        CCPoint last = fields->last[index];
-        if (fields->has[index]) {
-            float distance = ccpDistance(last, point);
-            if (distance < 2.f) return; // tunggu sampai cukup jauh
-            if (distance < 120.f) {     // lompat jauh (teleport) tidak disambung
-                if (wave) {
-                    float radius = 5.f * size;
-                    if (cfg.customWave) radius *= cfg.waveSize / 10.f;
-                    auto color = ccc4FFromccc3B(player->m_playerColor2);
-                    color.a = 0.8f;
-                    fields->trail->drawSegment(last, point, radius, color);
-                    fields->trail->drawSegment(last, point, radius * 0.35f, ccc4f(1.f, 1.f, 1.f, 0.9f));
-                }
-                else {
-                    auto color = ccc4FFromccc3B(player->m_playerColor2);
-                    color.a = 0.55f;
-                    fields->trail->drawSegment(last, point, 3.f * size, color);
+        if (!fields->wave[index]) { // baru jadi wave: mulai trail baru
+            trail->m_pointArray->removeAllObjects();
+            trail->addPoint(point);
+            fields->slope[index] = 0.f;
+            fields->wave[index] = true;
+        }
+        else {
+            CCPoint last = fields->last[index];
+            float dx = point.x - last.x, dy = point.y - last.y;
+            if (std::abs(dx) > 0.01f) {
+                float slope = dy / dx;
+                if (std::abs(slope - fields->slope[index]) > 0.1f) { // wave berbelok
+                    auto array = trail->m_pointArray;
+                    auto node = array->count()
+                        ? static_cast<PointNode*>(array->lastObject()) : nullptr;
+                    // lewati kalau game sudah menambah titik di sini
+                    if (!node || ccpDistance(node->m_point, last) > 6.f) trail->addPoint(last);
+                    fields->slope[index] = slope;
                 }
             }
         }
-        fields->last[index] = point;
-        fields->has[index] = true;
+
+        if (!trail->getParent()) m_objectLayer->addChild(trail);
+        trail->setVisible(true);
+        trail->m_drawStreak = true;
+        trail->m_currentPoint = point;
+        trail->updateStroke(dt);
+    }
+
+    void updateShip(PlayerObject* player, int index) {
+        auto fields = m_fields.self();
+        auto trail = player->m_regularTrail;
+        if (!trail) return;
+
+        float size = player->m_vehicleSize;
+        CCPoint point = player->getPosition();
+        point.x -= 10.f * size; // bagian belakang ship
+        point.y += (player->m_isUpsideDown ? 3.f : -3.f) * size;
+
+        if (!trail->getParent()) m_objectLayer->addChild(trail);
+        if (!fields->ship[index]) { // baru jadi ship: nyalakan trail
+            trail->setPosition(point);
+            trail->reset();
+            player->activateStreak();
+            trail->resumeStroke();
+            fields->ship[index] = true;
+        }
+        trail->setVisible(true);
+        trail->setPosition(point);
+        if (auto extra = player->m_shipStreak) extra->setPosition(point);
+    }
+
+    void updatePlayerTrail(PlayerObject* player, int index, float dt) {
+        auto fields = m_fields.self();
+        if (!player || player->m_isDead) return;
+
+        if (player->m_isDart) this->updateWave(player, index, dt);
+        else fields->wave[index] = false; // sisa trail wave dibiarkan
+
+        if (player->m_isShip) this->updateShip(player, index);
+        else if (fields->ship[index]) {
+            fields->ship[index] = false;
+            if (player->m_regularTrail) player->m_regularTrail->stopStroke();
+            if (player->m_shipStreak) player->m_shipStreak->stopStroke();
+        }
+        fields->last[index] = player->getPosition();
     }
 
     void postUpdate(float dt) {
         LevelEditorLayer::postUpdate(dt);
-        if (m_playbackMode != PlaybackMode::Playing || !m_player1 || !m_objectLayer) return;
-
-        if (!m_fields->trail) {
-            auto node = CCDrawNode::create();
-            int z = m_player1->getParent() == m_objectLayer ? m_player1->getZOrder() - 1 : 1000;
-            m_objectLayer->addChild(node, z);
-            m_fields->trail = node;
-        }
-        this->drawTrail(m_player1, 0);
-        this->drawTrail(m_gameState.m_isDualMode ? m_player2 : nullptr, 1);
+        if (m_playbackMode != PlaybackMode::Playing || !m_objectLayer) return;
+        this->updatePlayerTrail(m_player1, 0, dt);
+        if (m_gameState.m_isDualMode) this->updatePlayerTrail(m_player2, 1, dt);
     }
 
     // playtest berhenti: trail hilang
     void onStopPlaytest() {
-        this->clearTrail();
         LevelEditorLayer::onStopPlaytest();
+        this->clearTrail();
     }
 
     void onPlaytest() {
