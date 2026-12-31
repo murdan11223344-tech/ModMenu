@@ -24,7 +24,6 @@
 #include <filesystem>
 #include <chrono>
 #include <thread>
-#include <random>
 
 using namespace geode::prelude;
 
@@ -84,109 +83,6 @@ static struct Bot {
     bool speedOn = false;     // speed hack aktif atau tidak
 } bot;
 
-// ===================== BOT (main seperti manusia) =====================
-// Memutar rekamanmu, tapi bisa salah klik. Makin sulit level, makin sering salah.
-static struct HumanBot {
-    bool on = false;
-    std::vector<MacroInput> plan; // salinan rekaman untuk percobaan ini
-    bool counted = false;         // hasil percobaan ini sudah dihitung
-    int attempts = 0;
-    float bestPercent = 0.f;
-    void* level = nullptr;
-} human;
-
-struct LevelRating {
-    char const* name;
-    int chance; // peluang tamat per percobaan (%)
-};
-
-static int botChoice = 0; // 0 = otomatis dari level
-
-static LevelRating rateLevel(GJGameLevel* level) {
-    static LevelRating const manual[] = {
-        { "Auto / Easy", 90 }, { "Normal", 70 }, { "Hard", 50 },
-        { "Harder", 40 }, { "Insane", 30 }, { "Easy / Medium Demon", 20 },
-        { "Hard Demon", 15 }, { "Insane Demon", 10 }, { "Extreme Demon", 3 },
-        { "Extreme Demon Sulit", 1 }
-    };
-    if (botChoice > 0) return manual[botChoice - 1];
-
-    if (!level) return { "-", 0 };
-    int difficulty = static_cast<int>(level->m_difficulty);
-    if (level->m_demon.value() > 0) {
-        switch (level->m_demonDifficulty) {
-            case 6: return { "Extreme Demon", 3 };
-            case 5: return { "Insane Demon", 10 };
-            case 3: return { "Easy Demon", 20 };
-            case 4: return { "Medium Demon", 20 };
-            default: return { "Hard Demon", 15 };
-        }
-    }
-    if (level->m_autoLevel) return { "Auto", 90 };
-
-    int average = level->m_ratings > 0 ? level->m_ratingsSum / level->m_ratings : 0;
-    if (average > 0) difficulty = average;
-    else {
-        int id = level->m_levelID.value();
-        bool official = id > 0 && id < 10000; // level bawaan game
-        if (!official) return { "Belum dinilai", 50 };
-    }
-    switch (difficulty) {
-        case 0: return { "Auto", 90 };
-        case 1: return { "Easy", 90 };
-        case 2: return { "Normal", 70 };
-        case 3: return { "Hard", 50 };
-        case 4: return { "Harder", 40 };
-        case 5: return { "Insane", 30 };
-        default: return { "Demon", 20 };
-    }
-}
-
-// rekaman yang sedang diputar
-static std::vector<MacroInput> const& playList() {
-    return human.on && PlayLayer::get() ? human.plan : bot.inputs;
-}
-
-static int randomInt(int low, int high) {
-    static std::mt19937 engine{ std::random_device{}() };
-    return std::uniform_int_distribution<int>(low, high)(engine);
-}
-
-// undi nasib percobaan ini: kalau gagal, satu klik dibuat telat / terlewat
-static void addMistake(int chance, size_t from) {
-    if (randomInt(1, 100) <= chance) return; // percobaan ini bersih
-
-    std::vector<size_t> presses;
-    for (size_t i = from; i < human.plan.size(); i++) {
-        if (human.plan[i].down) presses.push_back(i);
-    }
-    if (presses.empty()) return;
-
-    size_t index = presses[randomInt(0, static_cast<int>(presses.size()) - 1)];
-    MacroInput press = human.plan[index];
-    MacroInput release = press;
-    release.down = false;
-    release.frame += 6;
-    for (size_t i = index + 1; i < human.plan.size(); i++) {
-        auto const& other = human.plan[i];
-        if (!other.down && other.button == press.button && other.player1 == press.player1) {
-            release = other;
-            break;
-        }
-    }
-
-    // buang klik ini dan sesudahnya (bot kehilangan irama)
-    human.plan.resize(index);
-    if (randomInt(0, 1) == 0) return; // klik terlewat
-
-    int late = randomInt(12, 30); // atau klik telat
-    for (auto input : { press, release }) {
-        input.frame += late;
-        if (input.x >= 0.f) input.x += late * 1.3f;
-        human.plan.push_back(input);
-    }
-}
-
 static float playerX(GJBaseGameLayer* layer) {
     return layer && layer->m_player1 ? layer->m_player1->m_position.x : 0.f;
 }
@@ -206,7 +102,7 @@ static void cutInputs(unsigned int frame) {
 // cari input berikutnya yang harus diputar
 static void seekMacro(GJBaseGameLayer* layer, unsigned int frame, bool startPos) {
     // di start pos, frame mulai dari 0 lagi, jadi patokannya posisi pemain
-    auto const& inputs = playList();
+    auto const& inputs = bot.inputs;
     bot.byPos = startPos && !inputs.empty() && inputs.front().x >= 0.f;
     float x = playerX(layer);
     bot.next = 0;
@@ -361,9 +257,6 @@ protected:
     CCNode* m_page = nullptr;
     CCNode* m_playerPage = nullptr;
     CCNode* m_botPage = nullptr;
-    CCNode* m_humanPage = nullptr;
-    CCLabelBMFont* m_humanTab = nullptr;
-    CCMenuItemToggler* m_humanToggle = nullptr;
     CCLabelBMFont* m_playerTab = nullptr;
     CCLabelBMFont* m_botTab = nullptr;
     CCMenuItemToggler* m_cbfToggle = nullptr;
@@ -432,11 +325,9 @@ protected:
     void showPage(int page) {
         m_playerPage->setVisible(page == 0);
         m_botPage->setVisible(page == 1);
-        m_humanPage->setVisible(page == 2);
         m_nameInput->setEnabled(page == 1);
         m_playerTab->setOpacity(page == 0 ? 255 : 110);
         m_botTab->setOpacity(page == 1 ? 255 : 110);
-        m_humanTab->setOpacity(page == 2 ? 255 : 110);
     }
 
     void startPage(CCNode*& page) {
@@ -451,9 +342,6 @@ protected:
     void setMode(BotMode mode) {
         bot.mode = mode;
         bot.next = 0;
-        // Record/Replay biasa mematikan BOT
-        human.on = false;
-        m_humanToggle->toggle(false);
         if (mode == BotMode::Off) return;
 
         // CBF tidak cocok dengan bot, jadi dimatikan
@@ -482,7 +370,7 @@ protected:
             }
             this->setMode(value ? BotMode::Record : BotMode::Off);
         });
-        m_replayToggle = this->addRow("Replay", bot.mode == BotMode::Replay && !human.on, 300.f, 222.f, [this](bool value) {
+        m_replayToggle = this->addRow("Replay", bot.mode == BotMode::Replay, 300.f, 222.f, [this](bool value) {
             if (value) m_recordToggle->toggle(false);
             this->setMode(value ? BotMode::Replay : BotMode::Off);
         });
@@ -527,71 +415,6 @@ protected:
         this->addSmallButton(">", 420.f, 46.f, [change] { change(1); });
     }
 
-    void addText(CCNode* page, std::string const& text, float y, float scale) {
-        auto label = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
-        label->limitLabelWidth(310.f, scale, 0.1f);
-        label->setPosition({282.f, y});
-        page->addChild(label);
-    }
-
-    void buildHumanPage() {
-        this->startPage(m_humanPage);
-
-        m_humanToggle = this->addRow("Bot Main", human.on, 150.f, 222.f, [this](bool value) {
-            human.on = value;
-            human.plan = bot.inputs;
-            bot.mode = value ? BotMode::Replay : BotMode::Off;
-            bot.next = 0;
-            if (!value) return;
-            m_recordToggle->toggle(false);
-            m_replayToggle->toggle(false);
-            bot.stepper = false;
-            if (auto mod = cbfMod()) {
-                mod->setSettingValue<bool>("soft-toggle", true);
-                m_cbfToggle->toggle(false);
-            }
-            notify(bot.inputs.empty()
-                ? "Rekam atau Load Macro dulu, lalu Restart"
-                : "Tekan Restart untuk mulai");
-        });
-
-        auto play = PlayLayer::get();
-        GJGameLevel* level = play ? play->m_level : nullptr;
-
-        auto levelText = CCLabelBMFont::create("", "bigFont.fnt");
-        levelText->setPosition({282.f, 178.f});
-        m_humanPage->addChild(levelText);
-        auto chanceText = CCLabelBMFont::create("", "bigFont.fnt");
-        chanceText->setPosition({282.f, 148.f});
-        m_humanPage->addChild(chanceText);
-
-        // < > memilih kesulitan; pilihan pertama = otomatis
-        auto change = [levelText, chanceText, level](int step) {
-            botChoice = (botChoice + step + 11) % 11;
-            auto rating = rateLevel(level);
-            auto name = botChoice == 0
-                ? fmt::format("Otomatis: {}", rating.name)
-                : std::string(rating.name);
-            auto chance = fmt::format("Peluang tamat: {}%", rating.chance);
-            levelText->setString(name.c_str());
-            levelText->limitLabelWidth(210.f, 0.5f, 0.1f);
-            chanceText->setString(chance.c_str());
-            chanceText->limitLabelWidth(210.f, 0.5f, 0.1f);
-        };
-        change(0);
-        this->addSmallButton("<", 145.f, 178.f, [change] { change(-1); });
-        this->addSmallButton(">", 420.f, 178.f, [change] { change(1); });
-
-        this->addText(m_humanPage, fmt::format("Percobaan: {}", human.attempts), 112.f, 0.5f);
-        this->addText(m_humanPage, fmt::format("Terbaik: {:.1f}%", human.bestPercent), 86.f, 0.5f);
-
-        this->addSmallButton("Reset Hitungan", 282.f, 46.f, [] {
-            human.attempts = 0;
-            human.bestPercent = 0.f;
-            notify("Hitungan direset");
-        });
-    }
-
     bool init() {
         if (!Popup::init(460.f, 290.f)) return false;
         this->setTitle("Mod Menu");
@@ -608,7 +431,6 @@ protected:
             m_playerTab->getParent()->addChild(globe);
         }
         m_botTab = this->addTab(tabs, "Replay Bot", 131.f, 1);
-        m_humanTab = this->addTab(tabs, "BOT", 51.f, 2);
 
         this->startPage(m_playerPage);
         float left = 137.f, right = 297.f, top = 232.f, gap = 32.f;
@@ -644,7 +466,6 @@ protected:
         m_list->addChild(button);
 
         this->buildBotPage();
-        this->buildHumanPage();
         this->showPage(0);
         return true;
     }
@@ -872,14 +693,6 @@ class $modify(MyPlayLayer, PlayLayer) {
         }
     }
 
-    // hitung hasil satu percobaan BOT
-    void countAttempt(float percent) {
-        if (!human.on || human.counted) return;
-        human.counted = true;
-        human.attempts++;
-        human.bestPercent = std::max(human.bestPercent, percent);
-    }
-
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         // safe mode: hasil replay tidak disimpan sebagai rekor
         bool testMode = m_isTestMode;
@@ -888,7 +701,6 @@ class $modify(MyPlayLayer, PlayLayer) {
         m_isTestMode = testMode;
 
         if (!player || !player->m_isDead) return;
-        this->countAttempt(this->getCurrentPercent());
 
         // tag 16 = aksi respawn otomatis milik game
         if (cfg.customDelay) {
@@ -916,17 +728,7 @@ class $modify(MyPlayLayer, PlayLayer) {
         // frame sekarang: 0, atau frame checkpoint di practice mode
         auto frame = m_gameState.m_currentProgress;
         if (bot.mode == BotMode::Record && !bot.rewinding) cutInputs(frame);
-        if (human.on) {
-            if (human.level != static_cast<void*>(m_level)) {
-                human.level = m_level;
-                human.attempts = 0;
-                human.bestPercent = 0.f;
-            }
-            human.counted = false;
-            human.plan = bot.inputs;
-        }
         seekMacro(this, frame, m_startPosObject != nullptr);
-        if (human.on) addMistake(rateLevel(m_level).chance, bot.next);
     }
 
     void levelComplete() {
@@ -934,10 +736,6 @@ class $modify(MyPlayLayer, PlayLayer) {
         if (m_fields->botUsed) m_isTestMode = true;
         PlayLayer::levelComplete();
         m_isTestMode = testMode;
-        if (human.on && !human.counted) {
-            this->countAttempt(100.f);
-            notify(fmt::format("Bot tamat di percobaan ke-{}", human.attempts));
-        }
     }
 
     void markBotUsed() {
@@ -1066,7 +864,7 @@ class $modify(GJBaseGameLayer) {
         bot.tickX = playerX(this);
         if (bot.mode == BotMode::Replay) {
             if (auto play = PlayLayer::get()) static_cast<MyPlayLayer*>(play)->markBotUsed();
-            auto const& inputs = playList();
+            auto const& inputs = bot.inputs;
             // mulai dari start pos: tekan lagi tombol yang seharusnya sedang ditahan
             if (bot.restoreHeld) {
                 bot.restoreHeld = false;
