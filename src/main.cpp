@@ -104,7 +104,8 @@ static LevelRating rateLevel(GJGameLevel* level) {
     static LevelRating const manual[] = {
         { "Auto / Easy", 90 }, { "Normal", 70 }, { "Hard", 50 },
         { "Harder", 40 }, { "Insane", 30 }, { "Easy / Medium Demon", 20 },
-        { "Hard Demon", 15 }, { "Insane Demon", 10 }, { "Extreme Demon", 3 }
+        { "Hard Demon", 15 }, { "Insane Demon", 10 }, { "Extreme Demon", 3 },
+        { "Extreme Demon Sulit", 1 }
     };
     if (botChoice > 0) return manual[botChoice - 1];
 
@@ -569,7 +570,7 @@ protected:
 
         // < > memilih kesulitan; pilihan pertama = otomatis
         auto change = [levelText, chanceText, level](int step) {
-            botChoice = (botChoice + step + 10) % 10;
+            botChoice = (botChoice + step + 11) % 11;
             auto rating = rateLevel(level);
             auto name = botChoice == 0
                 ? fmt::format("Otomatis: {}", rating.name)
