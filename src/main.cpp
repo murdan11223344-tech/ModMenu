@@ -420,8 +420,8 @@ protected:
     void addFpsArrow(char const* title, float x, float y, std::function<void()> action) {
         auto area = CCNode::create();
         area->setContentSize({40.f, 28.f});
-        auto label = CCLabelBMFont::create(title, "bigFont.fnt");
-        label->setScale(0.6f);
+        auto label = CCLabelBMFont::create(title, "goldFont.fnt");
+        label->setScale(0.7f);
         label->setPosition({20.f, 14.f});
         area->addChild(label);
         auto button = CCMenuItemExt::createSpriteExtra(area, [action](auto) { action(); });
@@ -431,10 +431,10 @@ protected:
 
     // kotak "< FPS 120 >"
     void addFpsBox(float x, float y) {
-        float width = 180.f, height = 30.f;
+        float width = 156.f, height = 28.f;
         float l = x - width / 2.f, b = y - height / 2.f;
         auto line = [this](float px, float py, float w, float h) {
-            auto layer = CCLayerColor::create({0, 0, 0, 255}, w, h);
+            auto layer = CCLayerColor::create({0, 255, 0, 255}, w, h); // hijau
             layer->setPosition({px, py});
             m_page->addChild(layer);
         };
@@ -443,7 +443,7 @@ protected:
         line(l, b, 2.f, height);               // kiri
         line(l + width - 2.f, b, 2.f, height); // kanan
 
-        auto text = CCLabelBMFont::create("", "bigFont.fnt");
+        auto text = CCLabelBMFont::create("", "goldFont.fnt");
         text->setPosition({x, y});
         m_page->addChild(text);
         auto change = [text](int step) { // 30 - 120, naik turun 5
@@ -451,11 +451,11 @@ protected:
             if (step) Mod::get()->setSavedValue<int>("fps", value);
             auto label = fmt::format("FPS {}", value);
             text->setString(label.c_str());
-            text->limitLabelWidth(100.f, 0.6f, 0.1f);
+            text->limitLabelWidth(90.f, 0.7f, 0.1f);
         };
         change(0);
-        this->addFpsArrow("<", l + 22.f, y, [change] { change(-1); });
-        this->addFpsArrow(">", l + width - 22.f, y, [change] { change(1); });
+        this->addFpsArrow("<", l + 18.f, y, [change] { change(-1); });
+        this->addFpsArrow(">", l + width - 18.f, y, [change] { change(1); });
     }
 
     // tombol roda gigi di ujung kanan baris
@@ -619,14 +619,14 @@ protected:
         m_botTab = this->addTab(tabs, "Replay Bot", 131.f, 1);
 
         this->startPage(m_playerPage);
-        float left = 137.f, right = 297.f, top = 194.f, gap = 32.f;
-        this->addFpsBox(282.f, 230.f);
+        float left = 137.f, right = 297.f, top = 232.f, gap = 32.f;
+        this->addFpsBox(203.f, top); // kiri atas
 
         auto cbf = cbfMod();
         m_cbfToggle = this->addRow(
             cbf ? "Click Between Frames" : "CBF (belum terpasang)",
             cbf && !cbf->getSettingValue<bool>("soft-toggle"),
-            left, top,
+            right, top,
             [](bool value) {
                 if (auto mod = cbfMod()) mod->setSettingValue<bool>("soft-toggle", !value);
                 else FLAlertLayer::create("CBF", "Pasang dulu mod Click Between Frames.", "OK")->show();
@@ -637,27 +637,27 @@ protected:
         this->addSaved("Trail Ship & Wave Saja", "no-trail", left, top - gap * 3);
 
         // label dipersempit supaya muat tombol roda gigi
-        this->addRow("Custom Wave Trail", cfg.customWave, right, top, [](bool value) {
+        this->addRow("Custom Wave Trail", cfg.customWave, right, top - gap, [](bool value) {
             Mod::get()->setSavedValue<bool>("custom-wave", value);
             loadConfig();
         }, 100.f);
-        this->addGear(top, [] {
+        this->addGear(top - gap, [] {
             if (auto popup = WavePopup::create()) popup->show();
         });
-        this->addSaved("No Death Effect", "no-death", right, top - gap);
-        this->addSaved("No Respawn Flash", "no-flash", right, top - gap * 2);
-        this->addRow("Atur Respawn Delay", cfg.customDelay, right, top - gap * 3, [](bool value) {
+        this->addSaved("No Death Effect", "no-death", right, top - gap * 2);
+        this->addSaved("No Respawn Flash", "no-flash", right, top - gap * 3);
+        this->addRow("Atur Respawn Delay", cfg.customDelay, right, top - gap * 4, [](bool value) {
             Mod::get()->setSavedValue<bool>("custom-delay", value);
             loadConfig();
         }, 100.f);
-        this->addGear(top - gap * 3, [] {
+        this->addGear(top - gap * 4, [] {
             if (auto popup = DelayPopup::create()) popup->show();
         });
         this->addSaved("No Orb Pulse", "no-orb-pulse", left, top - gap * 4);
         this->addSaved("No Particle", "no-particle", left, top - gap * 5);
 
         // sama dengan Low Detail Mode di menu Support
-        this->addRow("Low Detail Mode", GameManager::sharedState()->m_performanceMode, right, top - gap * 4, [](bool value) {
+        this->addRow("Low Detail Mode", GameManager::sharedState()->m_performanceMode, right, top - gap * 5, [](bool value) {
             GameManager::sharedState()->m_performanceMode = value;
             notify("Keluar lalu masuk level lagi");
         });
