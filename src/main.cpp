@@ -711,6 +711,24 @@ class $modify(MyPauseLayer, PauseLayer) {
     }
 };
 
+// Trail panjang butuh tempat untuk titik 2x lebih banyak
+static bool growStreak(CCMotionStreak* streak) {
+    auto count = streak->m_uMaxPoints * 2;
+    auto grow = [](auto*& array, size_t length) {
+        auto result = std::realloc(array, length * sizeof(*array));
+        if (!result) return false;
+        array = static_cast<std::remove_reference_t<decltype(array)>>(result);
+        return true;
+    };
+    if (!grow(streak->m_pPointState, count)) return false;
+    if (!grow(streak->m_pPointVertexes, count)) return false;
+    if (!grow(streak->m_pVertices, count * 2)) return false;
+    if (!grow(streak->m_pTexCoords, count * 2)) return false;
+    if (!grow(streak->m_pColorPointer, count * 8)) return false;
+    streak->m_uMaxPoints = count;
+    return true;
+}
+
 // ===================== GAMEPLAY =====================
 class $modify(MyPlayLayer, PlayLayer) {
     struct Fields {
@@ -734,31 +752,13 @@ class $modify(MyPlayLayer, PlayLayer) {
         if (player->m_shipStreak) player->m_shipStreak->setVisible(visible);
     }
 
-    // Trail panjang butuh tempat untuk titik 2x lebih banyak
-    bool growStreak(CCMotionStreak* streak) {
-        auto count = streak->m_uMaxPoints * 2;
-        auto grow = [](auto*& array, size_t length) {
-            auto result = std::realloc(array, length * sizeof(*array));
-            if (!result) return false;
-            array = static_cast<std::remove_reference_t<decltype(array)>>(result);
-            return true;
-        };
-        if (!grow(streak->m_pPointState, count)) return false;
-        if (!grow(streak->m_pPointVertexes, count)) return false;
-        if (!grow(streak->m_pVertices, count * 2)) return false;
-        if (!grow(streak->m_pTexCoords, count * 2)) return false;
-        if (!grow(streak->m_pColorPointer, count * 8)) return false;
-        streak->m_uMaxPoints = count;
-        return true;
-    }
-
     void setLength(CCMotionStreak* streak, bool doubled) {
         if (!streak) return;
         auto& fades = m_fields->fades;
         auto found = fades.find(streak);
         if (doubled) {
             if (found == fades.end()) {
-                if (!this->growStreak(streak)) return;
+                if (!growStreak(streak)) return;
                 found = fades.emplace(streak, streak->m_fFadeDelta).first;
             }
             streak->m_fFadeDelta = found->second * 0.5f; // pudar 2x lebih lambat
@@ -982,6 +982,7 @@ class $modify(LevelEditorLayer) {
         float slope[2] = { 0.f, 0.f };    // arah gerak wave sebelumnya
         bool wave[2] = { false, false };  // sedang jadi wave?
         bool ship[2] = { false, false };  // sedang jadi ship?
+        std::unordered_map<CCMotionStreak*, float> fades; // kecepatan pudar asli
     };
 
     // hapus semua trail milik satu pemain
@@ -1040,6 +1041,18 @@ class $modify(LevelEditorLayer) {
         trail->updateStroke(dt);
     }
 
+    // trail ship 2x lebih panjang: titik 2x lebih banyak, pudar 2x lebih lambat
+    void doubleLength(CCMotionStreak* streak) {
+        if (!streak) return;
+        auto& fades = m_fields->fades;
+        auto found = fades.find(streak);
+        if (found == fades.end()) {
+            if (!growStreak(streak)) return;
+            found = fades.emplace(streak, streak->m_fFadeDelta).first;
+        }
+        streak->m_fFadeDelta = found->second * 0.5f;
+    }
+
     void updateShip(PlayerObject* player, int index) {
         auto fields = m_fields.self();
         auto trail = player->m_regularTrail;
@@ -1058,6 +1071,8 @@ class $modify(LevelEditorLayer) {
             trail->resumeStroke();
             fields->ship[index] = true;
         }
+        this->doubleLength(trail);
+        this->doubleLength(player->m_shipStreak);
         trail->setVisible(true);
         trail->setPosition(point);
         if (auto extra = player->m_shipStreak) extra->setPosition(point);
@@ -1292,10 +1307,13 @@ class $modify(CCDirector) {
 // ===================== SPEED HACK =====================
 class $modify(CCScheduler) {
     void update(float dt) {
-        // hanya saat bermain; menu, pause, dan frame stepper tetap normal
+        // hanya saat bermain / playtest; menu, pause, dan frame stepper tetap normal
         auto play = PlayLayer::get();
+        auto editor = LevelEditorLayer::get();
+        bool playing = play && !play->m_isPaused && !bot.stepper;
+        bool testing = editor && editor->m_playbackMode == PlaybackMode::Playing;
         float speed = 1.f;
-        if (play && !play->m_isPaused && !bot.stepper && bot.speedOn) speed = bot.speed / 10.f;
+        if ((playing || testing) && bot.speedOn) speed = bot.speed / 10.f;
 
         // musik ikut dipercepat / diperlambat
         static float pitch = 1.f;
@@ -1307,7 +1325,7 @@ class $modify(CCScheduler) {
         }
 
         // safe mode: rekor tidak disimpan
-        if (speed != 1.f) static_cast<MyPlayLayer*>(play)->markBotUsed();
+        if (play && speed != 1.f) static_cast<MyPlayLayer*>(play)->markBotUsed();
         CCScheduler::update(dt * speed);
     }
 };
