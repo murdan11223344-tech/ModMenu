@@ -974,7 +974,87 @@ static unsigned int botFrame(GJBaseGameLayer* layer) {
 }
 
 class $modify(LevelEditorLayer) {
+    // trail ship & wave saat playtest, digambar sendiri oleh mod
+    struct Fields {
+        CCDrawNode* trail = nullptr;
+        CCPoint last[2];
+        bool has[2] = { false, false }; // titik terakhir sudah ada?
+    };
+
+    void clearTrail() {
+        auto fields = m_fields.self();
+        if (fields->trail) fields->trail->removeFromParent();
+        fields->trail = nullptr;
+        fields->has[0] = fields->has[1] = false;
+        for (auto player : { m_player1, m_player2 }) {
+            if (player && player->m_waveTrail) player->m_waveTrail->setVisible(true);
+        }
+    }
+
+    void drawTrail(PlayerObject* player, int index) {
+        auto fields = m_fields.self();
+        bool wave = player && player->m_isDart;
+        bool ship = player && player->m_isShip;
+        if ((!wave && !ship) || player->m_isDead) {
+            fields->has[index] = false;
+            return;
+        }
+        // trail bawaan disembunyikan supaya tidak dobel
+        if (player->m_waveTrail) player->m_waveTrail->setVisible(false);
+        if (ship && player->m_regularTrail) player->m_regularTrail->setVisible(false);
+        if (ship && player->m_shipStreak) player->m_shipStreak->setVisible(false);
+
+        float size = player->m_vehicleSize; // ikon mini lebih kecil
+        CCPoint point = player->getPosition();
+        if (ship) point.x -= 12.f * size; // keluar dari belakang ship
+
+        CCPoint last = fields->last[index];
+        if (fields->has[index]) {
+            float distance = ccpDistance(last, point);
+            if (distance < 2.f) return; // tunggu sampai cukup jauh
+            if (distance < 120.f) {     // lompat jauh (teleport) tidak disambung
+                if (wave) {
+                    float radius = 5.f * size;
+                    if (cfg.customWave) radius *= cfg.waveSize / 10.f;
+                    auto color = ccc4FFromccc3B(player->m_playerColor2);
+                    color.a = 0.8f;
+                    fields->trail->drawSegment(last, point, radius, color);
+                    fields->trail->drawSegment(last, point, radius * 0.35f, ccc4f(1.f, 1.f, 1.f, 0.9f));
+                }
+                else {
+                    auto color = ccc4FFromccc3B(player->m_playerColor2);
+                    color.a = 0.55f;
+                    fields->trail->drawSegment(last, point, 3.f * size, color);
+                }
+            }
+        }
+        fields->last[index] = point;
+        fields->has[index] = true;
+    }
+
+    void postUpdate(float dt) {
+        LevelEditorLayer::postUpdate(dt);
+        if (m_playbackMode != PlaybackMode::Playing || !m_player1 || !m_objectLayer) return;
+
+        if (!m_fields->trail) {
+            auto node = CCDrawNode::create();
+            int z = m_player1->getParent() == m_objectLayer ? m_player1->getZOrder() - 1 : 1000;
+            m_objectLayer->addChild(node, z);
+            m_fields->trail = node;
+        }
+        this->drawTrail(m_player1, 0);
+        this->drawTrail(m_gameState.m_isDualMode ? m_player2 : nullptr, 1);
+    }
+
+    // playtest berhenti: trail hilang
+    void onStopPlaytest() {
+        this->clearTrail();
+        LevelEditorLayer::onStopPlaytest();
+    }
+
     void onPlaytest() {
+        // melanjutkan dari pause tidak menghapus trail
+        if (m_playbackMode == PlaybackMode::Not) this->clearTrail();
         bot.resetting = true;
         LevelEditorLayer::onPlaytest();
         bot.resetting = false;
