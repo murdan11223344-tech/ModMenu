@@ -7,6 +7,7 @@
 #include <Geode/modify/CCParticleSystemQuad.hpp>
 #include <Geode/modify/CCParticleBatchNode.hpp>
 #include <Geode/binding/RingObject.hpp>
+#include <Geode/binding/GameManager.hpp>
 #include <Geode/binding/UILayer.hpp>
 #include <Geode/binding/CheckpointObject.hpp>
 #include <Geode/binding/FMODAudioEngine.hpp>
@@ -456,6 +457,12 @@ protected:
         this->addSaved("Atur Respawn Delay", "custom-delay", right, top - gap * 4);
         this->addSaved("No Orb Pulse", "no-orb-pulse", left, top - gap * 4);
         this->addSaved("No Particle", "no-particle", left, top - gap * 5);
+
+        // sama dengan Low Detail Mode di menu Support
+        this->addRow("Low Detail Mode", GameManager::sharedState()->m_performanceMode, right, top - gap * 5, [](bool value) {
+            GameManager::sharedState()->m_performanceMode = value;
+            notify("Keluar lalu masuk level lagi");
+        });
 
         auto sprite = ButtonSprite::create("Atur Delay & FPS");
         sprite->setScale(0.6f);
