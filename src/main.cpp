@@ -31,6 +31,8 @@ using namespace geode::prelude;
 // Pengaturan disimpan di memori supaya tidak dibaca ulang tiap frame
 static struct Config {
      bool noTransition, noGlow, noTrail, noPulse, noDeath, noFlash, customDelay, limitFps, noOrbPulse, noParticle;
+     int waveSize; // ukuran wave trail x10 (10 = normal)
+     bool customWave;
 } cfg;
 
 static bool saved(char const* key) {
@@ -41,7 +43,9 @@ static void loadConfig() {
     cfg = {
         saved("no-transition"), saved("no-glow"), saved("no-trail"),
         saved("no-pulse"), saved("no-death"), saved("no-flash"), saved("custom-delay"),
-        saved("limit-fps"), saved("no-orb-pulse"), saved("no-particle")
+        saved("limit-fps"), saved("no-orb-pulse"), saved("no-particle"),
+        Mod::get()->getSavedValue<int>("wave-size", 10),
+        saved("custom-wave")
     };
 }
 
@@ -251,6 +255,78 @@ public:
     }
 };
 
+// ===================== PENGATURAN WAVE TRAIL (roda gigi) =====================
+class WavePopup : public geode::Popup {
+protected:
+    bool init() {
+        if (!Popup::init(280.f, 180.f)) return false;
+        this->setTitle("Wave Trail");
+        loadConfig();
+
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        m_mainLayer->addChild(menu);
+
+        auto toggle = CCMenuItemExt::createTogglerWithStandardSprites(
+            0.7f, [](CCMenuItemToggler* sender) {
+                // nilai dibalik saat callback
+                Mod::get()->setSavedValue<bool>("no-pulse", !sender->isToggled());
+                loadConfig();
+            }
+        );
+        toggle->toggle(cfg.noPulse);
+        toggle->setPosition({70.f, 112.f});
+        menu->addChild(toggle);
+
+        auto label = CCLabelBMFont::create("No Wave Pulse", "bigFont.fnt");
+        label->setAnchorPoint({0.f, 0.5f});
+        label->limitLabelWidth(150.f, 0.5f, 0.1f);
+        label->setPosition({90.f, 112.f});
+        m_mainLayer->addChild(label);
+
+        auto sizeText = CCLabelBMFont::create("", "bigFont.fnt");
+        sizeText->setPosition({140.f, 62.f});
+        m_mainLayer->addChild(sizeText);
+
+        auto change = [sizeText](int step) {
+            int size = std::clamp(cfg.waveSize + step, 1, 30); // 0.1x - 3.0x
+            Mod::get()->setSavedValue<int>("wave-size", size);
+            loadConfig();
+            auto text = fmt::format("Ukuran: {:.1f}x", size / 10.f);
+            sizeText->setString(text.c_str());
+            sizeText->limitLabelWidth(130.f, 0.5f, 0.1f);
+        };
+        change(0);
+
+        auto addArrow = [menu](char const* title, float x, std::function<void()> action) {
+            auto sprite = ButtonSprite::create(title);
+            sprite->setScale(0.8f);
+            auto button = CCMenuItemExt::createSpriteExtra(sprite, [action](auto) { action(); });
+            button->setPosition({x, 62.f});
+            menu->addChild(button);
+        };
+        addArrow("<", 45.f, [change] { change(-1); });
+        addArrow(">", 235.f, [change] { change(1); });
+
+        auto note = CCLabelBMFont::create("Ukuran berlaku jika Custom Wave Trail aktif", "chatFont.fnt");
+        note->limitLabelWidth(250.f, 0.7f, 0.1f);
+        note->setPosition({140.f, 26.f});
+        m_mainLayer->addChild(note);
+        return true;
+    }
+
+public:
+    static WavePopup* create() {
+        auto ret = new WavePopup;
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+};
+
 // ===================== MENU =====================
 class ModMenu : public geode::Popup {
 protected:
@@ -265,7 +341,7 @@ protected:
     CCMenuItemToggler* m_replayToggle = nullptr;
     geode::TextInput* m_nameInput = nullptr;
 
-    CCMenuItemToggler* addRow(char const* label, bool checked, float x, float y, std::function<void(bool)> change) {
+    CCMenuItemToggler* addRow(char const* label, bool checked, float x, float y, std::function<void(bool)> change, float width = 128.f) {
         auto toggle = CCMenuItemExt::createTogglerWithStandardSprites(
             0.6f, [change](CCMenuItemToggler* sender) {
                 change(!sender->isToggled()); // nilai dibalik saat callback
@@ -277,7 +353,7 @@ protected:
 
         auto text = CCLabelBMFont::create(label, "bigFont.fnt");
         text->setAnchorPoint({0.f, 0.5f});
-        text->limitLabelWidth(128.f, 0.4f, 0.1f);
+        text->limitLabelWidth(width, 0.4f, 0.1f);
         text->setPosition({x + 16.f, y});
         m_page->addChild(text);
         return toggle;
@@ -451,7 +527,19 @@ protected:
         this->addSaved("Trail Ship & Wave Saja", "no-trail", left, top - gap * 3);
 
         this->addSaved("Batasi FPS", "limit-fps", right, top);
-        this->addSaved("No Wave Pulse", "no-pulse", right, top - gap);
+        // label dipersempit supaya muat tombol roda gigi
+        this->addRow("Custom Wave Trail", cfg.customWave, right, top - gap, [](bool value) {
+            Mod::get()->setSavedValue<bool>("custom-wave", value);
+            loadConfig();
+        }, 100.f);
+        if (auto gear = CCSprite::createWithSpriteFrameName("GJ_optionsBtn_001.png")) {
+            gear->setScale(20.f / gear->getContentSize().width);
+            auto gearButton = CCMenuItemExt::createSpriteExtra(gear, [](auto) {
+                if (auto popup = WavePopup::create()) popup->show();
+            });
+            gearButton->setPosition({431.f, top - gap});
+            m_list->addChild(gearButton);
+        }
         this->addSaved("No Death Effect", "no-death", right, top - gap * 2);
         this->addSaved("No Respawn Flash", "no-flash", right, top - gap * 3);
         this->addSaved("Atur Respawn Delay", "custom-delay", right, top - gap * 4);
@@ -471,6 +559,7 @@ protected:
         });
         button->setPosition({282.f, 32.f});
         m_list->addChild(button);
+
 
         this->buildBotPage();
         this->showPage(0);
@@ -938,7 +1027,11 @@ class $modify(PlayerObject) {
 class $modify(HardStreak) {
     void updateStroke(float dt) {
         if (cfg.noPulse) m_pulseSize = 1.f;
+        // ukuran custom hanya untuk gambar ini, lalu nilai asli dikembalikan
+        float original = m_pulseSize;
+        if (cfg.customWave) m_pulseSize *= cfg.waveSize / 10.f;
         HardStreak::updateStroke(dt);
+        m_pulseSize = original;
     }
 };
 
