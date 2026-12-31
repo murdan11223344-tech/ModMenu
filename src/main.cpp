@@ -476,20 +476,20 @@ protected:
     }
 
     void addLine(float x, float y, float width, float height) {
-        auto line = CCLayerColor::create({0, 0, 0, 255}, width, height);
+        auto line = CCLayerColor::create({255, 255, 255, 255}, width, height);
         line->setPosition({x, y});
         m_mainLayer->addChild(line);
     }
 
     // kotak besar, 3 kotak kategori di kiri, fitur di kanan
     void addFrame() {
-        this->addLine(12.f, 12.f, 436.f, 2.f);   // bawah
-        this->addLine(12.f, 250.f, 436.f, 2.f);  // atas
-        this->addLine(12.f, 12.f, 2.f, 240.f);   // kiri
-        this->addLine(446.f, 12.f, 2.f, 240.f);  // kanan
-        this->addLine(117.f, 12.f, 2.f, 240.f);  // pemisah
-        this->addLine(12.f, 171.f, 107.f, 2.f);
-        this->addLine(12.f, 91.f, 107.f, 2.f);
+        this->addLine(11.f, 11.f, 438.f, 4.f);   // bawah
+        this->addLine(11.f, 249.f, 438.f, 4.f);  // atas
+        this->addLine(11.f, 11.f, 4.f, 242.f);   // kiri
+        this->addLine(445.f, 11.f, 4.f, 242.f);  // kanan
+        this->addLine(116.f, 11.f, 4.f, 242.f);  // pemisah
+        this->addLine(11.f, 170.f, 109.f, 4.f);
+        this->addLine(11.f, 90.f, 109.f, 4.f);
     }
 
     CCLabelBMFont* addTab(CCMenu* menu, char const* title, float y, int page) {
@@ -632,6 +632,12 @@ protected:
                 else FLAlertLayer::create("CBF", "Pasang dulu mod Click Between Frames.", "OK")->show();
             }
         );
+        // garis di bawah FPS dan Click Between Frames (hanya halaman Global)
+        auto divider = CCLayerColor::create({255, 255, 255, 255}, 327.f, 4.f);
+        divider->setPosition({119.f, 212.f});
+        m_page->addChild(divider);
+        top -= 4.f; // fitur di bawah garis turun sedikit
+
         this->addSaved("Transisi 0", "no-transition", left, top - gap);
         this->addSaved("No Object Glow", "no-glow", left, top - gap * 2);
         this->addSaved("Trail Ship & Wave Saja", "no-trail", left, top - gap * 3);
