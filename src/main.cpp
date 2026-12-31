@@ -1,5 +1,4 @@
 #include <Geode/Geode.hpp>
-#include <Geode/ui/GeodeUI.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
@@ -327,6 +326,71 @@ public:
     }
 };
 
+// ===================== PENGATURAN FPS & RESPAWN DELAY (roda gigi) =====================
+class ValuePopup : public geode::Popup {
+protected:
+    bool init(bool fps) {
+        if (!Popup::init(280.f, 150.f)) return false;
+        this->setTitle(fps ? "Batas FPS" : "Respawn Delay");
+
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        m_mainLayer->addChild(menu);
+
+        auto valueText = CCLabelBMFont::create("", "bigFont.fnt");
+        valueText->setPosition({140.f, 68.f});
+        m_mainLayer->addChild(valueText);
+
+        auto change = [valueText, fps](int step) {
+            std::string text;
+            if (fps) { // 30 - 120, naik turun 5
+                int64_t value = Mod::get()->getSettingValue<int64_t>("fps-limit");
+                value = std::clamp<int64_t>(value + step * 5, 30, 120);
+                if (step) Mod::get()->setSettingValue<int64_t>("fps-limit", value);
+                text = fmt::format("{} FPS", value);
+            }
+            else { // 0 - 3 detik, naik turun 0.05
+                double value = Mod::get()->getSettingValue<double>("respawn-delay");
+                value = std::clamp(value + step * 0.05, 0.0, 3.0);
+                if (step) Mod::get()->setSettingValue<double>("respawn-delay", value);
+                text = fmt::format("{:.2f} detik", value);
+            }
+            valueText->setString(text.c_str());
+            valueText->limitLabelWidth(130.f, 0.6f, 0.1f);
+        };
+        change(0);
+
+        auto addArrow = [menu](char const* title, float x, std::function<void()> action) {
+            auto sprite = ButtonSprite::create(title);
+            sprite->setScale(0.8f);
+            auto button = CCMenuItemExt::createSpriteExtra(sprite, [action](auto) { action(); });
+            button->setPosition({x, 68.f});
+            menu->addChild(button);
+        };
+        addArrow("<", 45.f, [change] { change(-1); });
+        addArrow(">", 235.f, [change] { change(1); });
+
+        auto note = CCLabelBMFont::create(
+            fps ? "Berlaku jika Batasi FPS aktif" : "Berlaku jika Atur Respawn Delay aktif",
+            "chatFont.fnt");
+        note->limitLabelWidth(250.f, 0.7f, 0.1f);
+        note->setPosition({140.f, 28.f});
+        m_mainLayer->addChild(note);
+        return true;
+    }
+
+public:
+    static ValuePopup* create(bool fps) {
+        auto ret = new ValuePopup;
+        if (ret->init(fps)) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+};
+
 // ===================== MENU =====================
 class ModMenu : public geode::Popup {
 protected:
@@ -357,6 +421,16 @@ protected:
         text->setPosition({x + 16.f, y});
         m_page->addChild(text);
         return toggle;
+    }
+
+    // tombol roda gigi di ujung kanan baris
+    void addGear(float y, std::function<void()> action) {
+        auto gear = CCSprite::createWithSpriteFrameName("GJ_optionsBtn_001.png");
+        if (!gear) return;
+        gear->setScale(20.f / gear->getContentSize().width);
+        auto button = CCMenuItemExt::createSpriteExtra(gear, [action](auto) { action(); });
+        button->setPosition({431.f, y});
+        m_list->addChild(button);
     }
 
     void addSaved(char const* label, char const* key, float x, float y) {
@@ -526,23 +600,30 @@ protected:
         this->addSaved("No Object Glow", "no-glow", left, top - gap * 2);
         this->addSaved("Trail Ship & Wave Saja", "no-trail", left, top - gap * 3);
 
-        this->addSaved("Batasi FPS", "limit-fps", right, top);
+        this->addRow("Batasi FPS", cfg.limitFps, right, top, [](bool value) {
+            Mod::get()->setSavedValue<bool>("limit-fps", value);
+            loadConfig();
+        }, 100.f);
+        this->addGear(top, [] {
+            if (auto popup = ValuePopup::create(true)) popup->show();
+        });
         // label dipersempit supaya muat tombol roda gigi
         this->addRow("Custom Wave Trail", cfg.customWave, right, top - gap, [](bool value) {
             Mod::get()->setSavedValue<bool>("custom-wave", value);
             loadConfig();
         }, 100.f);
-        if (auto gear = CCSprite::createWithSpriteFrameName("GJ_optionsBtn_001.png")) {
-            gear->setScale(20.f / gear->getContentSize().width);
-            auto gearButton = CCMenuItemExt::createSpriteExtra(gear, [](auto) {
-                if (auto popup = WavePopup::create()) popup->show();
-            });
-            gearButton->setPosition({431.f, top - gap});
-            m_list->addChild(gearButton);
-        }
+        this->addGear(top - gap, [] {
+            if (auto popup = WavePopup::create()) popup->show();
+        });
         this->addSaved("No Death Effect", "no-death", right, top - gap * 2);
         this->addSaved("No Respawn Flash", "no-flash", right, top - gap * 3);
-        this->addSaved("Atur Respawn Delay", "custom-delay", right, top - gap * 4);
+        this->addRow("Atur Respawn Delay", cfg.customDelay, right, top - gap * 4, [](bool value) {
+            Mod::get()->setSavedValue<bool>("custom-delay", value);
+            loadConfig();
+        }, 100.f);
+        this->addGear(top - gap * 4, [] {
+            if (auto popup = ValuePopup::create(false)) popup->show();
+        });
         this->addSaved("No Orb Pulse", "no-orb-pulse", left, top - gap * 4);
         this->addSaved("No Particle", "no-particle", left, top - gap * 5);
 
@@ -551,15 +632,6 @@ protected:
             GameManager::sharedState()->m_performanceMode = value;
             notify("Keluar lalu masuk level lagi");
         });
-
-        auto sprite = ButtonSprite::create("Atur Delay & FPS");
-        sprite->setScale(0.6f);
-        auto button = CCMenuItemExt::createSpriteExtra(sprite, [](auto) {
-            openSettingsPopup(Mod::get(), false);
-        });
-        button->setPosition({282.f, 32.f});
-        m_list->addChild(button);
-
 
         this->buildBotPage();
         this->showPage(0);
