@@ -99,7 +99,9 @@ static struct Measure {
     bool active = false;   // sedang mengukur
     bool restart = false;  // ulang level di frame berikutnya
     bool died = false;     // percobaan ini mati
-    bool baseline = false; // memastikan macro asli selamat
+    // tahap: cek macro, siapkan titik ulang, cek titik ulang, uji geseran
+    enum Stage { Baseline, Prepare, Verify, Test } stage = Baseline;
+    bool fromStart = false; // titik ulang tidak akurat: ulang dari awal
     std::vector<MacroInput> original;
     std::vector<size_t> presses;  // posisi tiap klik di dalam macro
     std::vector<int> result;      // window tiap klik (11 = lebih dari 10)
@@ -189,12 +191,20 @@ static void saveWindows() {
     Mod::get()->setSavedValue(windowKey(), flat);
 }
 
+static unsigned int pressFrame() {
+    return fw.original[fw.presses[fw.click]].frame;
+}
+
 // susun macro untuk satu percobaan: klik ke-n digeser sebanyak offset tick.
 // false = geseran itu tidak mungkin (menabrak klik lain)
 static bool buildTest() {
     bot.inputs = fw.original;
-    if (fw.baseline) {
+    if (fw.stage == Measure::Baseline) {
         fw.target = bot.inputs.back().frame + 480;
+        return true;
+    }
+    if (fw.stage != Measure::Test) { // macro asli, tanpa geseran
+        fw.target = pressFrame() + 240;
         return true;
     }
     size_t p = fw.presses[fw.click];
@@ -237,15 +247,19 @@ static void finishMeasure() {
     notify("Pengukuran selesai. Tekan Restart");
 }
 
+// mulai mengukur klik berikutnya
+static void beginClick() {
+    fw.offset = -1;
+    fw.early = fw.late = 0;
+    fw.fromStart = false;
+    fw.stage = Measure::Prepare;
+    buildTest();
+    fw.restart = true;
+}
+
 // lanjut ke percobaan berikutnya setelah tahu selamat atau mati
 static void nextTest(bool passed) {
-    if (fw.baseline) {
-        fw.baseline = false;
-        fw.click = 0;
-        fw.offset = -1;
-        fw.early = fw.late = 0;
-    }
-    else if (fw.offset < 0) { // menguji lebih cepat
+    if (fw.offset < 0) { // menguji lebih cepat
         if (passed) fw.early++;
         if (passed && fw.early < 10) fw.offset--;
         else fw.offset = 1;
@@ -258,11 +272,10 @@ static void nextTest(bool passed) {
         if (!passed || fw.early + fw.late >= 10) {
             fw.result[fw.click] = std::min(1 + fw.early + fw.late, 11);
             fw.click++;
-            fw.offset = -1;
-            fw.early = fw.late = 0;
+            if (fw.click >= fw.presses.size()) return finishMeasure();
+            return beginClick();
         }
     }
-    if (fw.click >= fw.presses.size()) return finishMeasure();
     if (!buildTest()) return nextTest(false);
     fw.restart = true;
 }
@@ -716,7 +729,8 @@ protected:
         m_replayToggle->toggle(true);
         bot.stepper = false;
         fw.active = true;
-        fw.baseline = true;
+        fw.stage = Measure::Baseline;
+        fw.fromStart = false;
         fw.died = false;
         buildTest();
         fw.restart = true;
@@ -946,27 +960,113 @@ class $modify(MyPlayLayer, PlayLayer) {
 
         std::unordered_map<CCMotionStreak*, float> fades; // kecepatan pudar asli
         CCLabelBMFont* windowText = nullptr; // penghitung frame window
+        Ref<CheckpointObject> anchor;        // titik ulang pengukuran
+        unsigned int anchorFrame = 0;
     };
+
+    // ulang dari titik ulang (tanpa mengulang seluruh level)
+    void loadAnchor() {
+        auto fields = m_fields.self();
+        bool practice = m_isPracticeMode;
+        m_isPracticeMode = true; // checkpoint hanya dipakai di practice mode
+        this->storeCheckpoint(fields->anchor);
+        bot.rewinding = true;
+        this->resetLevel();
+        bot.rewinding = false;
+        this->removeCheckpoint(false);
+        m_isPracticeMode = practice;
+        m_gameState.m_currentProgress = fields->anchorFrame;
+        seekMacro(this, fields->anchorFrame, false);
+        bot.restoreHeld = true; // tekan lagi tombol yang sedang ditahan
+    }
+
+    // titik ulang harus lebih awal dari geseran klik paling cepat
+    bool anchorFits() {
+        auto fields = m_fields.self();
+        return fields->anchor && fields->anchorFrame + 12 <= pressFrame();
+    }
+
+    void gotoStage(Measure::Stage stage) {
+        fw.stage = stage;
+        buildTest();
+        fw.restart = true;
+    }
 
     // jalankan percobaan pengukuran
     void updateMeasure() {
         if (!fw.active) return;
+        auto fields = m_fields.self();
         if (fw.restart) {
             fw.restart = false;
             fw.died = false;
-            this->resetLevel();
+            if (fw.stage != Measure::Baseline && !fw.fromStart && this->anchorFits()) {
+                this->loadAnchor();
+            }
+            else this->resetLevel();
             return;
         }
-        bool passed = !fw.died &&
-            (m_gameState.m_currentProgress >= fw.target || this->getCurrentPercent() >= 97.f);
+
+        unsigned int frame = m_gameState.m_currentProgress;
+        bool finished = this->getCurrentPercent() >= 97.f;
+
+        if (fw.stage == Measure::Prepare) {
+            if (fw.died) { // coba lagi dari awal, kalau tetap mati lewati
+                if (fields->anchor) {
+                    fields->anchor = nullptr;
+                    fw.restart = true;
+                }
+                else {
+                    fw.fromStart = true;
+                    this->gotoStage(Measure::Test);
+                }
+                return;
+            }
+            // simpan titik ulang sekitar 40 tick sebelum klik
+            if (frame + 40 < pressFrame() && !finished) return;
+            bool recent = this->anchorFits() && fields->anchorFrame + 40 >= pressFrame();
+            if (!recent && frame + 12 <= pressFrame() && frame > 30) {
+                if (auto checkpoint = this->createStepCheckpoint()) {
+                    fields->anchor = checkpoint;
+                    fields->anchorFrame = frame;
+                }
+            }
+            if (this->anchorFits()) this->gotoStage(Measure::Verify);
+            else {
+                fw.fromStart = true;
+                this->gotoStage(Measure::Test);
+            }
+            return;
+        }
+
+        bool passed = !fw.died && (frame >= fw.target || finished);
         if (!passed && !fw.died) return;
 
-        if (fw.baseline && !passed) {
-            auto percent = static_cast<int>(this->getCurrentPercent());
-            stopMeasure();
-            return notify(fmt::format("Macro mati di {}%, rekam ulang", percent));
+        if (fw.stage == Measure::Baseline) {
+            if (!passed) {
+                auto percent = static_cast<int>(this->getCurrentPercent());
+                stopMeasure();
+                return notify(fmt::format("Macro mati di {}%, rekam ulang", percent));
+            }
+            fields->anchor = nullptr;
+            fw.click = 0;
+            return beginClick();
+        }
+        if (fw.stage == Measure::Verify) {
+            if (!passed) { // titik ulang tidak sama dengan main dari awal
+                fields->anchor = nullptr;
+                fw.fromStart = true;
+            }
+            return this->gotoStage(Measure::Test);
         }
         nextTest(passed);
+    }
+
+    CheckpointObject* createStepCheckpoint() {
+        bool practice = m_isPracticeMode;
+        m_isPracticeMode = true;
+        auto checkpoint = this->createCheckpoint();
+        m_isPracticeMode = practice;
+        return checkpoint;
     }
 
     void updateWindowText() {
@@ -990,7 +1090,7 @@ class $modify(MyPlayLayer, PlayLayer) {
 
         std::string text;
         if (fw.active) {
-            text = fw.baseline
+            text = fw.stage == Measure::Baseline
                 ? std::string("Cek macro...")
                 : fmt::format("Mengukur klik {}/{}", fw.click + 1, fw.presses.size());
         }
