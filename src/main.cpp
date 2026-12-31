@@ -28,7 +28,7 @@ using namespace geode::prelude;
 
 // Pengaturan disimpan di memori supaya tidak dibaca ulang tiap frame
 static struct Config {
-     bool noTransition, noGlow, noTrail, noPulse, noDeath, noFlash, customDelay, limitFps, noOrbPulse, trajectory;
+     bool noTransition, noGlow, noTrail, noPulse, noDeath, noFlash, customDelay, limitFps, noOrbPulse;
 } cfg;
 
 static bool saved(char const* key) {
@@ -39,7 +39,7 @@ static void loadConfig() {
     cfg = {
         saved("no-transition"), saved("no-glow"), saved("no-trail"),
         saved("no-pulse"), saved("no-death"), saved("no-flash"), saved("custom-delay"),
-        saved("limit-fps"), saved("no-orb-pulse"), saved("show-trajectory")
+        saved("limit-fps"), saved("no-orb-pulse")
     };
 }
 
@@ -276,9 +276,6 @@ static std::vector<std::string> savedMacros() {
     return names;
 }
 
-// pemain bayangan untuk menghitung trajectory (0 = ditekan, 1 = dilepas)
-static PlayerObject* ghosts[2] = { nullptr, nullptr };
-
 // ===================== DAFTAR MACRO =====================
 class MacroList : public geode::Popup {
 protected:
@@ -495,8 +492,6 @@ protected:
         m_nameInput->setPosition({282.f, 180.f});
         m_botPage->addChild(m_nameInput);
 
-        this->addSaved("Show Trajectory", "show-trajectory", 150.f, 94.f);
-
         this->addRow("Frame Stepper", bot.stepper, 300.f, 94.f, [this](bool value) {
             bot.stepper = value;
             bot.pending = false;
@@ -691,10 +686,7 @@ class $modify(MyPauseLayer, PauseLayer) {
 class $modify(MyPlayLayer, PlayLayer) {
     struct Fields {
         bool hidTrail = false;
-        bool botUsed = false; // attempt ini memakai replay atau trajectory
-        CCDrawNode* line = nullptr;
-        std::vector<GameObject*> obstacles; // blok dan bahaya di level
-        bool sorted = false;
+        bool botUsed = false; // attempt ini memakai replay atau frame stepper
         CCMenu* stepMenu = nullptr;   // tombol < dan > di layar
         bool audioPaused = false;
         CCMenuItemSpriteExtra* forward = nullptr; // tombol >
@@ -704,9 +696,6 @@ class $modify(MyPlayLayer, PlayLayer) {
         // keadaan game sebelum tiap langkah, dipakai untuk mundur
         std::vector<std::pair<unsigned int, Ref<CheckpointObject>>> history;
 
-        ~Fields() {
-            ghosts[0] = ghosts[1] = nullptr;
-        }
         std::unordered_map<CCMotionStreak*, float> fades; // kecepatan pudar asli
     };
 
@@ -755,143 +744,6 @@ class $modify(MyPlayLayer, PlayLayer) {
         bool doubled = cfg.noTrail && player->m_isShip; // trail ship 2x panjang
         this->setLength(player->m_regularTrail, doubled);
         this->setLength(player->m_shipStreak, doubled);
-    }
-
-    void copyState(PlayerObject* from, PlayerObject* to) {
-        to->setPosition(from->getPosition());
-        to->m_position = from->getPosition();
-        to->setRotation(from->getRotation());
-        to->m_yVelocity = from->m_yVelocity;
-        to->m_gravity = from->m_gravity;
-        to->m_gravityMod = from->m_gravityMod;
-        to->m_playerSpeed = from->m_playerSpeed;
-        to->m_vehicleSize = from->m_vehicleSize;
-        to->m_platformerXVelocity = from->m_platformerXVelocity;
-        to->m_isPlatformer = from->m_isPlatformer;
-        to->m_isShip = from->m_isShip;
-        to->m_isBird = from->m_isBird;
-        to->m_isBall = from->m_isBall;
-        to->m_isDart = from->m_isDart;
-        to->m_isRobot = from->m_isRobot;
-        to->m_isSpider = from->m_isSpider;
-        to->m_isSwing = from->m_isSwing;
-        to->m_isUpsideDown = from->m_isUpsideDown;
-        to->m_isOnGround = from->m_isOnGround;
-        to->m_isGoingLeft = from->m_isGoingLeft;
-        to->m_isSideways = from->m_isSideways;
-        to->m_isDashing = false;
-        to->m_isLocked = false;
-        to->m_playEffects = false;
-    }
-
-    // false kalau jalur berhenti (kena bahaya atau menabrak sisi blok)
-    bool checkGhost(PlayerObject* ghost, CCPoint const& before) {
-        float half = (ghost->m_isDart ? 5.f : 15.f) * ghost->m_vehicleSize;
-        float inner = 4.5f * ghost->m_vehicleSize; // hitbox dalam untuk tabrakan samping
-        bool flying = ghost->m_isShip || ghost->m_isBird || ghost->m_isSwing ||
-            ghost->m_isBall || ghost->m_isSpider;
-        CCPoint pos = ghost->getPosition();
-
-        auto land = [&](float y) {
-            pos.y = y;
-            ghost->setPosition(pos);
-            ghost->m_position = pos;
-            ghost->m_yVelocity = 0.0;
-            ghost->m_isOnGround = true;
-        };
-        if (pos.y - half < 90.f) land(90.f + half); // tanah dasar level
-
-        auto& list = m_fields->obstacles;
-        auto it = std::lower_bound(list.begin(), list.end(), pos.x - 150.f,
-            [](GameObject* object, float x) { return object->getPositionX() < x; });
-
-        for (; it != list.end() && (*it)->getPositionX() < pos.x + 150.f; ++it) {
-            auto object = *it;
-            CCRect rect = object->getObjectRect();
-            CCRect body(pos.x - half, pos.y - half, half * 2.f, half * 2.f);
-
-            if (object->m_objectType != GameObjectType::Solid) {
-                float radius = object->m_objectRadius * std::abs(object->getScaleX());
-                if (radius > 0.f) { // gergaji: hitbox lingkaran
-                    CCPoint center = object->getPosition();
-                    float dx = center.x - std::clamp(center.x, body.getMinX(), body.getMaxX());
-                    float dy = center.y - std::clamp(center.y, body.getMinY(), body.getMaxY());
-                    if (dx * dx + dy * dy <= radius * radius) return false;
-                }
-                else if (body.intersectsRect(rect)) return false;
-                continue;
-            }
-
-            if (!body.intersectsRect(rect)) continue;
-            if (ghost->m_isDart) return false;
-
-            bool fromTop = before.y - half >= rect.getMaxY() - 10.f;
-            bool fromBottom = before.y + half <= rect.getMinY() + 10.f;
-            if (fromTop && (flying || !ghost->m_isUpsideDown)) land(rect.getMaxY() + half);
-            else if (fromBottom && (flying || ghost->m_isUpsideDown)) land(rect.getMinY() - half);
-            else {
-                CCRect core(pos.x - inner, pos.y - inner, inner * 2.f, inner * 2.f);
-                if (core.intersectsRect(rect)) return false;
-            }
-        }
-        return true;
-    }
-
-    void drawTrajectory() {
-        auto fields = m_fields.self();
-        if (!cfg.trajectory) {
-            if (fields->line) fields->line->clear();
-            return;
-        }
-        if (!m_player1 || m_player1->m_isDead || !m_objectLayer) return;
-
-        if (!fields->line) {
-            fields->line = CCDrawNode::create();
-            m_objectLayer->addChild(fields->line, 1000);
-        }
-        if (!ghosts[0]) {
-            for (auto& ghost : ghosts) {
-                ghost = PlayerObject::create(1, 1, this, m_objectLayer, true);
-                ghost->setVisible(false);
-                m_objectLayer->addChild(ghost);
-            }
-        }
-        if (!fields->sorted) {
-            std::sort(fields->obstacles.begin(), fields->obstacles.end(),
-                [](GameObject* a, GameObject* b) { return a->getPositionX() < b->getPositionX(); });
-            fields->sorted = true;
-        }
-
-        fields->botUsed = true; // safe mode: rekor tidak disimpan
-        fields->line->clear();
-
-        for (int i = 0; i < 2; i++) {
-            auto ghost = ghosts[i];
-            this->copyState(m_player1, ghost);
-            if (i == 0) ghost->pushButton(PlayerButton::Jump);
-            else ghost->releaseButton(PlayerButton::Jump);
-
-            ccColor4F color = i == 0 ? ccColor4F{0.f, 1.f, 0.f, 1.f} : ccColor4F{1.f, 0.f, 0.f, 1.f};
-            for (int step = 0; step < 312; step++) {
-                CCPoint before = ghost->getPosition();
-                ghost->update(0.25f);
-                bool alive = this->checkGhost(ghost, before);
-                fields->line->drawSegment(before, ghost->getPosition(), 0.6f, color);
-                if (!alive) break;
-            }
-
-            // kotak di ujung garis: posisi pemain di akhir prediksi
-            CCPoint end = ghost->getPosition();
-            auto box = [&](float half, ccColor4F const& fill, ccColor4F const& border) {
-                CCPoint points[4] = {
-                    {end.x - half, end.y - half}, {end.x + half, end.y - half},
-                    {end.x + half, end.y + half}, {end.x - half, end.y + half}
-                };
-                fields->line->drawPolygon(points, 4, fill, 0.5f, border);
-            };
-            box(15.f * ghost->m_vehicleSize, {1.f, 0.2f, 0.8f, 1.f}, {1.f, 0.f, 0.2f, 1.f});
-            box(4.f * ghost->m_vehicleSize, {1.f, 1.f, 1.f, 1.f}, {0.f, 1.f, 0.4f, 1.f});
-        }
     }
 
     CCMenuItemSpriteExtra* addStepButton(CCMenu* menu, char const* title, CCPoint const& position, std::function<void()> action) {
@@ -965,7 +817,6 @@ class $modify(MyPlayLayer, PlayLayer) {
 
         if (bot.mode == BotMode::Record) cutInputs(frame);
         seekMacro(this, frame, m_startPosObject != nullptr);
-        this->drawTrajectory();
     }
 
     void updateStepper(float dt) {
@@ -1005,7 +856,6 @@ class $modify(MyPlayLayer, PlayLayer) {
 
         this->updateShipTrail(m_player1);
         this->updateShipTrail(m_player2);
-        this->drawTrajectory();
 
         if (cfg.noTrail) {
             if (m_player1) this->setTrail(m_player1, m_player1->m_isShip);
@@ -1099,15 +949,6 @@ class $modify(MyPlayLayer, PlayLayer) {
             object->m_usesAudioScale = false;
         }
         PlayLayer::addObject(object);
-
-        if (object && !object->m_isNoTouch && (
-            object->m_objectType == GameObjectType::Solid ||
-            object->m_objectType == GameObjectType::Hazard ||
-            object->m_objectType == GameObjectType::AnimatedHazard
-        )) {
-            m_fields->obstacles.push_back(object);
-            m_fields->sorted = false;
-        }
     }
 };
 
@@ -1255,12 +1096,6 @@ class $modify(GJBaseGameLayer) {
 };
 
 class $modify(PlayerObject) {
-    void incrementJumps() {
-        // lompatan pemain bayangan tidak boleh masuk statistik
-        if (this == ghosts[0] || this == ghosts[1]) return;
-        PlayerObject::incrementJumps();
-    }
-
     void playDeathEffect() {
         if (cfg.noDeath) return;
         PlayerObject::playDeathEffect();
