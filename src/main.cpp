@@ -93,6 +93,29 @@ static struct Bot {
     bool speedOn = false;     // speed hack aktif atau tidak
 } bot;
 
+// ===================== FRAME WINDOW =====================
+// window = berapa tick (1/240 detik) sebuah klik boleh dilakukan tanpa mati
+static struct Measure {
+    bool active = false;   // sedang mengukur
+    bool restart = false;  // ulang level di frame berikutnya
+    bool died = false;     // percobaan ini mati
+    bool baseline = false; // memastikan macro asli selamat
+    std::vector<MacroInput> original;
+    std::vector<size_t> presses;  // posisi tiap klik di dalam macro
+    std::vector<int> result;      // window tiap klik (11 = lebih dari 10)
+    size_t click = 0;
+    int offset = 0, early = 0, late = 0;
+    unsigned int target = 0;      // selamat sampai frame ini = berhasil
+    std::vector<std::pair<unsigned int, int>> data; // frame klik, window
+} fw;
+
+static void stopMeasure() {
+    if (!fw.active) return;
+    fw.active = false;
+    bot.inputs = fw.original;
+    bot.next = 0;
+}
+
 static float playerX(GJBaseGameLayer* layer) {
     return layer && layer->m_player1 ? layer->m_player1->m_position.x : 0.f;
 }
@@ -135,6 +158,115 @@ static void notify(std::string const& message) {
     Notification::create(message)->show();
 }
 
+static std::string windowKey() {
+    return "window-" + bot.name;
+}
+
+// hasil hanya dipakai kalau masih cocok dengan macro yang sedang dimuat
+static void loadWindows() {
+    fw.data.clear();
+    auto flat = Mod::get()->getSavedValue<std::vector<int>>(windowKey(), {});
+    std::vector<unsigned int> frames;
+    for (auto const& input : bot.inputs) {
+        if (input.down) frames.push_back(input.frame);
+    }
+    if (flat.size() != frames.size() * 2) return;
+    for (size_t i = 0; i < frames.size(); i++) {
+        if (static_cast<unsigned int>(flat[i * 2]) != frames[i]) {
+            fw.data.clear();
+            return;
+        }
+        fw.data.emplace_back(frames[i], flat[i * 2 + 1]);
+    }
+}
+
+static void saveWindows() {
+    std::vector<int> flat;
+    for (size_t i = 0; i < fw.presses.size(); i++) {
+        flat.push_back(static_cast<int>(fw.original[fw.presses[i]].frame));
+        flat.push_back(fw.result[i]);
+    }
+    Mod::get()->setSavedValue(windowKey(), flat);
+}
+
+// susun macro untuk satu percobaan: klik ke-n digeser sebanyak offset tick.
+// false = geseran itu tidak mungkin (menabrak klik lain)
+static bool buildTest() {
+    bot.inputs = fw.original;
+    if (fw.baseline) {
+        fw.target = bot.inputs.back().frame + 480;
+        return true;
+    }
+    size_t p = fw.presses[fw.click];
+    auto& press = bot.inputs[p];
+    auto same = [&press](MacroInput const& other) {
+        return other.button == press.button && other.player1 == press.player1;
+    };
+    long long frame = static_cast<long long>(press.frame) + fw.offset;
+    if (frame < 0) return false;
+    for (size_t i = p; i-- > 0;) {
+        if (!same(bot.inputs[i])) continue;
+        if (frame <= static_cast<long long>(bot.inputs[i].frame)) return false;
+        break;
+    }
+
+    // tombol dilepas ikut digeser supaya lama tahan tetap sama
+    size_t release = 0, after = 0;
+    for (size_t i = p + 1; i < bot.inputs.size(); i++) {
+        if (!same(bot.inputs[i])) continue;
+        if (!release) release = i;
+        else { after = i; break; }
+    }
+    if (release) {
+        long long up = static_cast<long long>(bot.inputs[release].frame) + fw.offset;
+        if (after) up = std::min(up, static_cast<long long>(bot.inputs[after].frame) - 1);
+        if (up <= frame) return false;
+        bot.inputs[release].frame = static_cast<unsigned int>(up);
+    }
+    press.frame = static_cast<unsigned int>(frame);
+    fw.target = press.frame + 240; // harus selamat 1 detik sesudahnya
+    std::stable_sort(bot.inputs.begin(), bot.inputs.end(),
+        [](MacroInput const& a, MacroInput const& b) { return a.frame < b.frame; });
+    return true;
+}
+
+static void finishMeasure() {
+    saveWindows();
+    stopMeasure();
+    loadWindows();
+    notify("Pengukuran selesai. Tekan Restart");
+}
+
+// lanjut ke percobaan berikutnya setelah tahu selamat atau mati
+static void nextTest(bool passed) {
+    if (fw.baseline) {
+        fw.baseline = false;
+        fw.click = 0;
+        fw.offset = -1;
+        fw.early = fw.late = 0;
+    }
+    else if (fw.offset < 0) { // menguji lebih cepat
+        if (passed) fw.early++;
+        if (passed && fw.early < 10) fw.offset--;
+        else fw.offset = 1;
+    }
+    else { // menguji lebih lambat
+        if (passed) {
+            fw.late++;
+            fw.offset++;
+        }
+        if (!passed || fw.early + fw.late >= 10) {
+            fw.result[fw.click] = std::min(1 + fw.early + fw.late, 11);
+            fw.click++;
+            fw.offset = -1;
+            fw.early = fw.late = 0;
+        }
+    }
+    if (fw.click >= fw.presses.size()) return finishMeasure();
+    if (!buildTest()) return nextTest(false);
+    fw.restart = true;
+}
+
 static void saveMacro() {
     if (bot.name.empty()) return notify("Isi nama macro dulu");
     if (bot.inputs.empty()) return notify("Belum ada rekaman");
@@ -152,6 +284,7 @@ static void saveMacro() {
 }
 
 static void loadMacro() {
+    stopMeasure();
     auto text = utils::file::readString(macroPath());
     if (!text) return notify("Macro tidak ditemukan: " + bot.name);
 
@@ -167,6 +300,7 @@ static void loadMacro() {
     }
     bot.inputs = std::move(loaded);
     bot.next = 0;
+    loadWindows();
     notify("Dimuat: " + bot.name);
 }
 
@@ -393,6 +527,8 @@ protected:
     CCNode* m_page = nullptr;
     CCNode* m_playerPage = nullptr;
     CCNode* m_botPage = nullptr;
+    CCNode* m_windowPage = nullptr;
+    CCLabelBMFont* m_windowTab = nullptr;
     CCLabelBMFont* m_playerTab = nullptr;
     CCLabelBMFont* m_botTab = nullptr;
     CCMenuItemToggler* m_cbfToggle = nullptr;
@@ -513,6 +649,8 @@ protected:
     void showPage(int page) {
         m_playerPage->setVisible(page == 0);
         m_botPage->setVisible(page == 1);
+        m_windowPage->setVisible(page == 2);
+        m_windowTab->setOpacity(page == 2 ? 255 : 110);
         m_nameInput->setEnabled(page == 1);
         m_playerTab->setOpacity(page == 0 ? 255 : 110);
         m_botTab->setOpacity(page == 1 ? 255 : 110);
@@ -528,6 +666,7 @@ protected:
     }
 
     void setMode(BotMode mode) {
+        stopMeasure();
         bot.mode = mode;
         bot.next = 0;
         if (mode == BotMode::Off) return;
@@ -546,6 +685,66 @@ protected:
         auto button = CCMenuItemExt::createSpriteExtra(sprite, [action](auto) { action(); });
         button->setPosition({x, y});
         m_list->addChild(button);
+    }
+
+    void pageText(std::string const& value, float y, float scale) {
+        auto text = CCLabelBMFont::create(value.c_str(), "bigFont.fnt");
+        text->limitLabelWidth(300.f, scale, 0.1f);
+        text->setPosition({282.f, y});
+        m_page->addChild(text);
+    }
+
+    void startMeasure() {
+        auto play = PlayLayer::get();
+        if (!play) return notify("Buka dan mainkan level dulu (bukan editor)");
+        if (fw.active) return notify("Sedang mengukur");
+        if (bot.inputs.empty()) return notify("Rekam atau Load Macro dulu");
+        if (play->m_isPracticeMode || play->m_startPosObject) {
+            return notify("Matikan Practice Mode dan start pos dulu");
+        }
+
+        fw.original = bot.inputs;
+        fw.presses.clear();
+        for (size_t i = 0; i < fw.original.size(); i++) {
+            if (fw.original[i].down) fw.presses.push_back(i);
+        }
+        if (fw.presses.empty()) return notify("Macro tidak punya klik");
+        fw.result.assign(fw.presses.size(), 0);
+
+        this->setMode(BotMode::Replay);
+        m_recordToggle->toggle(false);
+        m_replayToggle->toggle(true);
+        bot.stepper = false;
+        fw.active = true;
+        fw.baseline = true;
+        fw.died = false;
+        buildTest();
+        fw.restart = true;
+        notify("Tutup menu lalu Resume. Tunggu sampai selesai");
+    }
+
+    void buildWindowPage() {
+        this->startPage(m_windowPage);
+        loadWindows();
+
+        this->pageText("Frame Window (240 FPS)", 222.f, 0.55f);
+        this->addRow("Tampilkan Penghitung",
+            Mod::get()->getSavedValue<bool>("window-show", true), 190.f, 184.f,
+            [](bool value) { Mod::get()->setSavedValue<bool>("window-show", value); },
+            200.f);
+
+        size_t clicks = 0;
+        for (auto const& input : bot.inputs) clicks += input.down ? 1 : 0;
+        this->pageText(fmt::format("Macro: {} ({} klik)", bot.name, clicks), 148.f, 0.45f);
+        this->pageText(fw.data.empty() ? "Belum diukur" : "Sudah diukur", 122.f, 0.45f);
+
+        this->addSmallButton("Ukur", 222.f, 80.f, [this] { this->startMeasure(); });
+        this->addSmallButton("Stop", 342.f, 80.f, [] {
+            if (!fw.active) return notify("Tidak sedang mengukur");
+            stopMeasure();
+            notify("Pengukuran dihentikan");
+        });
+        this->pageText("Lama. Muat macro lewat Replay Bot", 36.f, 0.35f);
     }
 
     void buildBotPage() {
@@ -619,6 +818,7 @@ protected:
             m_playerTab->getParent()->addChild(globe);
         }
         m_botTab = this->addTab(tabs, "Replay Bot", 131.f, 1);
+        m_windowTab = this->addTab(tabs, "Window", 51.f, 2);
 
         this->startPage(m_playerPage);
         float left = 137.f, right = 297.f, top = 232.f, gap = 32.f;
@@ -671,6 +871,7 @@ protected:
         });
 
         this->buildBotPage();
+        this->buildWindowPage();
         this->showPage(0);
         return true;
     }
@@ -744,7 +945,73 @@ class $modify(MyPlayLayer, PlayLayer) {
         std::vector<std::pair<unsigned int, Ref<CheckpointObject>>> history;
 
         std::unordered_map<CCMotionStreak*, float> fades; // kecepatan pudar asli
+        CCLabelBMFont* windowText = nullptr; // penghitung frame window
     };
+
+    // jalankan percobaan pengukuran
+    void updateMeasure() {
+        if (!fw.active) return;
+        if (fw.restart) {
+            fw.restart = false;
+            fw.died = false;
+            this->resetLevel();
+            return;
+        }
+        bool passed = !fw.died &&
+            (m_gameState.m_currentProgress >= fw.target || this->getCurrentPercent() >= 97.f);
+        if (!passed && !fw.died) return;
+
+        if (fw.baseline && !passed) {
+            auto percent = static_cast<int>(this->getCurrentPercent());
+            stopMeasure();
+            return notify(fmt::format("Macro mati di {}%, rekam ulang", percent));
+        }
+        nextTest(passed);
+    }
+
+    void updateWindowText() {
+        auto fields = m_fields.self();
+        bool show = fw.active || (bot.mode == BotMode::Replay && !fw.data.empty() &&
+            Mod::get()->getSavedValue<bool>("window-show", true));
+        if (!show) {
+            if (fields->windowText) fields->windowText->setVisible(false);
+            return;
+        }
+        if (!fields->windowText) {
+            if (!m_uiLayer) return;
+            auto size = CCDirector::get()->getWinSize();
+            auto label = CCLabelBMFont::create("", "bigFont.fnt");
+            label->setAnchorPoint({0.f, 1.f});
+            label->setScale(0.35f);
+            label->setPosition({8.f, size.height - 40.f});
+            m_uiLayer->addChild(label, 100);
+            fields->windowText = label;
+        }
+
+        std::string text;
+        if (fw.active) {
+            text = fw.baseline
+                ? std::string("Cek macro...")
+                : fmt::format("Mengukur klik {}/{}", fw.click + 1, fw.presses.size());
+        }
+        else {
+            int passed[12] = {};
+            int total[12] = {};
+            for (auto const& [frame, window] : fw.data) {
+                int slot = std::clamp(window, 1, 11);
+                total[slot]++;
+                if (frame <= m_gameState.m_currentProgress) passed[slot]++;
+            }
+            text = "Frame Window";
+            for (int i = 1; i <= 11; i++) {
+                if (!total[i]) continue;
+                auto name = i == 11 ? std::string(">10") : fmt::format("{}", i);
+                text += fmt::format("\n{} frame: {}", name, passed[i]);
+            }
+        }
+        fields->windowText->setVisible(true);
+        fields->windowText->setString(text.c_str());
+    }
 
     void setTrail(PlayerObject* player, bool visible) {
         if (!player) return;
@@ -896,6 +1163,9 @@ class $modify(MyPlayLayer, PlayLayer) {
             this->setTrail(m_player2, true);
             m_fields->hidTrail = false;
         }
+
+        this->updateWindowText();
+        this->updateMeasure();
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
@@ -906,6 +1176,13 @@ class $modify(MyPlayLayer, PlayLayer) {
         m_isTestMode = testMode;
 
         if (!player || !player->m_isDead) return;
+
+        // saat mengukur, level diulang oleh pengukur, bukan respawn otomatis
+        if (fw.active) {
+            fw.died = true;
+            this->stopActionByTag(16);
+            return;
+        }
 
         // tag 16 = aksi respawn otomatis milik game
         if (cfg.customDelay) {
@@ -933,6 +1210,7 @@ class $modify(MyPlayLayer, PlayLayer) {
         // frame sekarang: 0, atau frame checkpoint di practice mode
         auto frame = m_gameState.m_currentProgress;
         if (bot.mode == BotMode::Record && !bot.rewinding) cutInputs(frame);
+        if (!fw.active && bot.mode == BotMode::Replay) loadWindows();
         seekMacro(this, frame, m_startPosObject != nullptr);
     }
 
@@ -1314,6 +1592,8 @@ class $modify(CCScheduler) {
         bool testing = editor && editor->m_playbackMode == PlaybackMode::Playing;
         float speed = 1.f;
         if ((playing || testing) && bot.speedOn) speed = bot.speed / 10.f;
+        if (!play) stopMeasure(); // keluar dari level = batal
+        if (fw.active && playing) speed = 5.f; // pengukuran dipercepat
 
         // musik ikut dipercepat / diperlambat
         static float pitch = 1.f;
