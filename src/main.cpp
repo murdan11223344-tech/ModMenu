@@ -4,6 +4,8 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/HardStreak.hpp>
+#include <Geode/modify/CCParticleSystemQuad.hpp>
+#include <Geode/modify/CCParticleBatchNode.hpp>
 #include <Geode/binding/RingObject.hpp>
 #include <Geode/binding/UILayer.hpp>
 #include <Geode/binding/CheckpointObject.hpp>
@@ -28,7 +30,7 @@ using namespace geode::prelude;
 
 // Pengaturan disimpan di memori supaya tidak dibaca ulang tiap frame
 static struct Config {
-     bool noTransition, noGlow, noTrail, noPulse, noDeath, noFlash, customDelay, limitFps, noOrbPulse;
+     bool noTransition, noGlow, noTrail, noPulse, noDeath, noFlash, customDelay, limitFps, noOrbPulse, noParticle;
 } cfg;
 
 static bool saved(char const* key) {
@@ -39,7 +41,7 @@ static void loadConfig() {
     cfg = {
         saved("no-transition"), saved("no-glow"), saved("no-trail"),
         saved("no-pulse"), saved("no-death"), saved("no-flash"), saved("custom-delay"),
-        saved("limit-fps"), saved("no-orb-pulse")
+        saved("limit-fps"), saved("no-orb-pulse"), saved("no-particle")
     };
 }
 
@@ -631,6 +633,7 @@ protected:
         this->addSaved("No Respawn Flash", "no-flash", right, top - gap * 3);
         this->addSaved("Atur Respawn Delay", "custom-delay", right, top - gap * 4);
         this->addSaved("No Orb Pulse", "no-orb-pulse", left, top - gap * 4);
+        this->addSaved("No Particle", "no-particle", left, top - gap * 5);
 
         auto sprite = ButtonSprite::create("Atur Delay & FPS");
         sprite->setScale(0.6f);
@@ -1092,6 +1095,21 @@ class $modify(GJBaseGameLayer) {
         bot.inCommands = true;
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
         bot.inCommands = false;
+    }
+};
+
+// No Particle: semua partikel tidak digambar (level, semua ikon, menu)
+class $modify(CCParticleSystemQuad) {
+    void draw() {
+        if (cfg.noParticle) return;
+        CCParticleSystemQuad::draw();
+    }
+};
+
+class $modify(CCParticleBatchNode) {
+    void draw() {
+        if (cfg.noParticle) return;
+        CCParticleBatchNode::draw();
     }
 };
 
