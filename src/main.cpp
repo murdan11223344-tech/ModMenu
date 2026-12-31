@@ -98,7 +98,16 @@ struct LevelRating {
     int chance; // peluang tamat per percobaan (%)
 };
 
+static int botChoice = 0; // 0 = otomatis dari level
+
 static LevelRating rateLevel(GJGameLevel* level) {
+    static LevelRating const manual[] = {
+        { "Auto / Easy", 90 }, { "Normal", 70 }, { "Hard", 50 },
+        { "Harder", 40 }, { "Insane", 30 }, { "Easy / Medium Demon", 20 },
+        { "Hard Demon", 15 }, { "Insane Demon", 10 }, { "Extreme Demon", 3 }
+    };
+    if (botChoice > 0) return manual[botChoice - 1];
+
     if (!level) return { "-", 0 };
     int difficulty = static_cast<int>(level->m_difficulty);
     if (level->m_demon.value() > 0) {
@@ -549,11 +558,34 @@ protected:
         });
 
         auto play = PlayLayer::get();
-        auto rating = rateLevel(play ? play->m_level : nullptr);
-        this->addText(m_humanPage, fmt::format("Level: {}", rating.name), 180.f, 0.5f);
-        this->addText(m_humanPage, fmt::format("Peluang tamat: {}%", rating.chance), 150.f, 0.5f);
-        this->addText(m_humanPage, fmt::format("Percobaan: {}", human.attempts), 120.f, 0.5f);
-        this->addText(m_humanPage, fmt::format("Terbaik: {:.1f}%", human.bestPercent), 90.f, 0.5f);
+        GJGameLevel* level = play ? play->m_level : nullptr;
+
+        auto levelText = CCLabelBMFont::create("", "bigFont.fnt");
+        levelText->setPosition({282.f, 178.f});
+        m_humanPage->addChild(levelText);
+        auto chanceText = CCLabelBMFont::create("", "bigFont.fnt");
+        chanceText->setPosition({282.f, 148.f});
+        m_humanPage->addChild(chanceText);
+
+        // < > memilih kesulitan; pilihan pertama = otomatis
+        auto change = [levelText, chanceText, level](int step) {
+            botChoice = (botChoice + step + 10) % 10;
+            auto rating = rateLevel(level);
+            auto name = botChoice == 0
+                ? fmt::format("Otomatis: {}", rating.name)
+                : std::string(rating.name);
+            auto chance = fmt::format("Peluang tamat: {}%", rating.chance);
+            levelText->setString(name.c_str());
+            levelText->limitLabelWidth(210.f, 0.5f, 0.1f);
+            chanceText->setString(chance.c_str());
+            chanceText->limitLabelWidth(210.f, 0.5f, 0.1f);
+        };
+        change(0);
+        this->addSmallButton("<", 145.f, 178.f, [change] { change(-1); });
+        this->addSmallButton(">", 420.f, 178.f, [change] { change(1); });
+
+        this->addText(m_humanPage, fmt::format("Percobaan: {}", human.attempts), 112.f, 0.5f);
+        this->addText(m_humanPage, fmt::format("Terbaik: {:.1f}%", human.bestPercent), 86.f, 0.5f);
 
         this->addSmallButton("Reset Hitungan", 282.f, 46.f, [] {
             human.attempts = 0;
