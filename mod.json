@@ -7,11 +7,6 @@
     "developer": "Pemain",
     "description": "Mod menu di layar pause",
     "settings": {
-        "fps-limit": {
-            "type": "int", "name": "Batas FPS",
-            "default": 120, "min": 30, "max": 120,
-            "control": { "slider": true }
-        },
         "respawn-delay": {
             "type": "float", "name": "Respawn delay (detik)",
             "default": 1.0, "min": 0.0, "max": 3.0,
