@@ -29,10 +29,14 @@ using namespace geode::prelude;
 
 // Pengaturan disimpan di memori supaya tidak dibaca ulang tiap frame
 static struct Config {
-     bool noTransition, noGlow, noTrail, noPulse, noDeath, noFlash, customDelay, limitFps, noOrbPulse, noParticle;
+     bool noTransition, noGlow, noTrail, noPulse, noDeath, noFlash, customDelay, noOrbPulse, noParticle;
      int waveSize; // ukuran wave trail x10 (10 = normal)
      bool customWave;
 } cfg;
+
+static int fpsValue() {
+    return std::clamp(Mod::get()->getSavedValue<int>("fps", 120), 30, 120);
+}
 
 static bool saved(char const* key) {
     return Mod::get()->getSavedValue<bool>(key, false);
@@ -42,7 +46,7 @@ static void loadConfig() {
     cfg = {
         saved("no-transition"), saved("no-glow"), saved("no-trail"),
         saved("no-pulse"), saved("no-death"), saved("no-flash"), saved("custom-delay"),
-        saved("limit-fps"), saved("no-orb-pulse"), saved("no-particle"),
+        saved("no-orb-pulse"), saved("no-particle"),
         Mod::get()->getSavedValue<int>("wave-size", 10),
         saved("custom-wave")
     };
@@ -326,12 +330,12 @@ public:
     }
 };
 
-// ===================== PENGATURAN FPS & RESPAWN DELAY (roda gigi) =====================
-class ValuePopup : public geode::Popup {
+// ===================== PENGATURAN RESPAWN DELAY (roda gigi) =====================
+class DelayPopup : public geode::Popup {
 protected:
-    bool init(bool fps) {
+    bool init() {
         if (!Popup::init(280.f, 150.f)) return false;
-        this->setTitle(fps ? "Batas FPS" : "Respawn Delay");
+        this->setTitle("Respawn Delay");
 
         auto menu = CCMenu::create();
         menu->setPosition({0.f, 0.f});
@@ -341,20 +345,11 @@ protected:
         valueText->setPosition({140.f, 68.f});
         m_mainLayer->addChild(valueText);
 
-        auto change = [valueText, fps](int step) {
-            std::string text;
-            if (fps) { // 30 - 120, naik turun 5
-                int64_t value = Mod::get()->getSettingValue<int64_t>("fps-limit");
-                value = std::clamp<int64_t>(value + step * 5, 30, 120);
-                if (step) Mod::get()->setSettingValue<int64_t>("fps-limit", value);
-                text = fmt::format("{} FPS", value);
-            }
-            else { // 0 - 3 detik, naik turun 0.05
-                double value = Mod::get()->getSettingValue<double>("respawn-delay");
-                value = std::clamp(value + step * 0.05, 0.0, 3.0);
-                if (step) Mod::get()->setSettingValue<double>("respawn-delay", value);
-                text = fmt::format("{:.2f} detik", value);
-            }
+        auto change = [valueText](int step) { // 0 - 3 detik, naik turun 0.05
+            double value = Mod::get()->getSettingValue<double>("respawn-delay");
+            value = std::clamp(value + step * 0.05, 0.0, 3.0);
+            if (step) Mod::get()->setSettingValue<double>("respawn-delay", value);
+            auto text = fmt::format("{:.2f} detik", value);
             valueText->setString(text.c_str());
             valueText->limitLabelWidth(130.f, 0.6f, 0.1f);
         };
@@ -370,9 +365,7 @@ protected:
         addArrow("<", 45.f, [change] { change(-1); });
         addArrow(">", 235.f, [change] { change(1); });
 
-        auto note = CCLabelBMFont::create(
-            fps ? "Berlaku jika Batasi FPS aktif" : "Berlaku jika Atur Respawn Delay aktif",
-            "chatFont.fnt");
+        auto note = CCLabelBMFont::create("Berlaku jika Atur Respawn Delay aktif", "chatFont.fnt");
         note->limitLabelWidth(250.f, 0.7f, 0.1f);
         note->setPosition({140.f, 28.f});
         m_mainLayer->addChild(note);
@@ -380,9 +373,9 @@ protected:
     }
 
 public:
-    static ValuePopup* create(bool fps) {
-        auto ret = new ValuePopup;
-        if (ret->init(fps)) {
+    static DelayPopup* create() {
+        auto ret = new DelayPopup;
+        if (ret->init()) {
             ret->autorelease();
             return ret;
         }
@@ -421,6 +414,48 @@ protected:
         text->setPosition({x + 16.f, y});
         m_page->addChild(text);
         return toggle;
+    }
+
+    // tombol polos "<" / ">" di dalam kotak FPS
+    void addFpsArrow(char const* title, float x, float y, std::function<void()> action) {
+        auto area = CCNode::create();
+        area->setContentSize({40.f, 28.f});
+        auto label = CCLabelBMFont::create(title, "bigFont.fnt");
+        label->setScale(0.6f);
+        label->setPosition({20.f, 14.f});
+        area->addChild(label);
+        auto button = CCMenuItemExt::createSpriteExtra(area, [action](auto) { action(); });
+        button->setPosition({x, y});
+        m_list->addChild(button);
+    }
+
+    // kotak "< FPS 120 >"
+    void addFpsBox(float x, float y) {
+        float width = 180.f, height = 30.f;
+        float l = x - width / 2.f, b = y - height / 2.f;
+        auto line = [this](float px, float py, float w, float h) {
+            auto layer = CCLayerColor::create({0, 0, 0, 255}, w, h);
+            layer->setPosition({px, py});
+            m_page->addChild(layer);
+        };
+        line(l, b, width, 2.f);                // bawah
+        line(l, b + height - 2.f, width, 2.f); // atas
+        line(l, b, 2.f, height);               // kiri
+        line(l + width - 2.f, b, 2.f, height); // kanan
+
+        auto text = CCLabelBMFont::create("", "bigFont.fnt");
+        text->setPosition({x, y});
+        m_page->addChild(text);
+        auto change = [text](int step) { // 30 - 120, naik turun 5
+            int value = std::clamp(fpsValue() + step * 5, 30, 120);
+            if (step) Mod::get()->setSavedValue<int>("fps", value);
+            auto label = fmt::format("FPS {}", value);
+            text->setString(label.c_str());
+            text->limitLabelWidth(100.f, 0.6f, 0.1f);
+        };
+        change(0);
+        this->addFpsArrow("<", l + 22.f, y, [change] { change(-1); });
+        this->addFpsArrow(">", l + width - 22.f, y, [change] { change(1); });
     }
 
     // tombol roda gigi di ujung kanan baris
@@ -584,7 +619,8 @@ protected:
         m_botTab = this->addTab(tabs, "Replay Bot", 131.f, 1);
 
         this->startPage(m_playerPage);
-        float left = 137.f, right = 297.f, top = 232.f, gap = 32.f;
+        float left = 137.f, right = 297.f, top = 194.f, gap = 32.f;
+        this->addFpsBox(282.f, 230.f);
 
         auto cbf = cbfMod();
         m_cbfToggle = this->addRow(
@@ -600,35 +636,28 @@ protected:
         this->addSaved("No Object Glow", "no-glow", left, top - gap * 2);
         this->addSaved("Trail Ship & Wave Saja", "no-trail", left, top - gap * 3);
 
-        this->addRow("Batasi FPS", cfg.limitFps, right, top, [](bool value) {
-            Mod::get()->setSavedValue<bool>("limit-fps", value);
-            loadConfig();
-        }, 100.f);
-        this->addGear(top, [] {
-            if (auto popup = ValuePopup::create(true)) popup->show();
-        });
         // label dipersempit supaya muat tombol roda gigi
-        this->addRow("Custom Wave Trail", cfg.customWave, right, top - gap, [](bool value) {
+        this->addRow("Custom Wave Trail", cfg.customWave, right, top, [](bool value) {
             Mod::get()->setSavedValue<bool>("custom-wave", value);
             loadConfig();
         }, 100.f);
-        this->addGear(top - gap, [] {
+        this->addGear(top, [] {
             if (auto popup = WavePopup::create()) popup->show();
         });
-        this->addSaved("No Death Effect", "no-death", right, top - gap * 2);
-        this->addSaved("No Respawn Flash", "no-flash", right, top - gap * 3);
-        this->addRow("Atur Respawn Delay", cfg.customDelay, right, top - gap * 4, [](bool value) {
+        this->addSaved("No Death Effect", "no-death", right, top - gap);
+        this->addSaved("No Respawn Flash", "no-flash", right, top - gap * 2);
+        this->addRow("Atur Respawn Delay", cfg.customDelay, right, top - gap * 3, [](bool value) {
             Mod::get()->setSavedValue<bool>("custom-delay", value);
             loadConfig();
         }, 100.f);
-        this->addGear(top - gap * 4, [] {
-            if (auto popup = ValuePopup::create(false)) popup->show();
+        this->addGear(top - gap * 3, [] {
+            if (auto popup = DelayPopup::create()) popup->show();
         });
         this->addSaved("No Orb Pulse", "no-orb-pulse", left, top - gap * 4);
         this->addSaved("No Particle", "no-particle", left, top - gap * 5);
 
         // sama dengan Low Detail Mode di menu Support
-        this->addRow("Low Detail Mode", GameManager::sharedState()->m_performanceMode, right, top - gap * 5, [](bool value) {
+        this->addRow("Low Detail Mode", GameManager::sharedState()->m_performanceMode, right, top - gap * 4, [](bool value) {
             GameManager::sharedState()->m_performanceMode = value;
             notify("Keluar lalu masuk level lagi");
         });
@@ -1114,23 +1143,21 @@ class $modify(CCTransitionScene) {
     }
 };
 
-// ===================== PEMBATAS FPS =====================
+// ===================== FPS =====================
+// selalu aktif: beri jeda sebelum tiap gambar supaya FPS sesuai angka
 class $modify(CCDirector) {
     void drawScene() {
         using clock = std::chrono::steady_clock;
         static auto next = clock::now();
 
-        if (cfg.limitFps) {
-            auto fps = Mod::get()->getSettingValue<int64_t>("fps-limit");
-            auto frame = std::chrono::duration_cast<clock::duration>(
-                std::chrono::duration<double>(1.0 / fps)
-            );
-            next += frame;
-            auto now = clock::now();
-            // kalau tertinggal jauh (misalnya habis loading), mulai hitung ulang
-            if (next < now || next > now + frame) next = now;
-            std::this_thread::sleep_until(next);
-        }
+        auto frame = std::chrono::duration_cast<clock::duration>(
+            std::chrono::duration<double>(1.0 / fpsValue())
+        );
+        next += frame;
+        auto now = clock::now();
+        // kalau tertinggal jauh (misalnya habis loading), mulai hitung ulang
+        if (next < now || next > now + frame) next = now;
+        std::this_thread::sleep_until(next);
 
         CCDirector::drawScene();
     }
