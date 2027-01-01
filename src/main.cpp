@@ -111,7 +111,7 @@ static struct Measure {
     bool fresh = false;    // pengukuran baru: buang titik ulang lama
     bool fromStart = false; // titik ulang tidak akurat: ulang dari awal
     std::vector<MacroInput> original;
-    std::vector<size_t> presses;  // posisi tiap klik di dalam macro
+    std::vector<size_t> presses;  // posisi tiap input (tekan dan lepas) yang diukur
     // lebar window tiap klik dalam tick (1/240 detik)
     std::vector<int> result;
     size_t click = 0;
@@ -121,7 +121,9 @@ static struct Measure {
     unsigned int target = 0;      // selamat sampai frame ini = berhasil
     unsigned int diedAt = 0;      // tick saat percobaan mati
     bool steer = false;           // klik ini di ship, wave, atau swing
-    bool sampled = false;
+    // mode pemain saat tiap input diputar: -1 belum diketahui,
+    // 1 = ship/wave/swing, 2 = robot, 0 = lainnya
+    std::vector<int> modes;
     std::vector<std::pair<unsigned int, int>> data; // frame klik, window
 } fw;
 
@@ -151,14 +153,6 @@ static std::string frameName(int slot) {
 static int slotOf(int ticks) {
     if (ticks <= 0 || ticks > MAX_TICKS) return -1;
     return ticks / WINDOW_TICKS; // 9 tick = 2,25 frame, masuk baris 2
-}
-
-// lebar window (tick) klik pada frame ini, 0 = belum diukur
-static int ticksAt(unsigned int frame) {
-    for (auto const& [press, ticks] : fw.data) {
-        if (press == frame) return ticks;
-    }
-    return 0;
 }
 
 static void stopMeasure() {
@@ -211,7 +205,7 @@ static void notify(std::string const& message) {
 }
 
 static std::string windowKey() {
-    return "windowtick-" + bot.name; // hasil lama tidak dipakai
+    return "windowall-" + bot.name; // hasil lama tidak dipakai
 }
 
 // hasil hanya dipakai kalau masih cocok dengan macro yang sedang dimuat
@@ -219,9 +213,7 @@ static void loadWindows() {
     fw.data.clear();
     auto flat = Mod::get()->getSavedValue<std::vector<int>>(windowKey(), {});
     std::vector<unsigned int> frames;
-    for (auto const& input : bot.inputs) {
-        if (input.down) frames.push_back(input.frame);
-    }
+    for (auto const& input : bot.inputs) frames.push_back(input.frame);
     if (flat.size() != frames.size() * 2) return;
     for (size_t i = 0; i < frames.size(); i++) {
         if (static_cast<unsigned int>(flat[i * 2]) != frames[i]) {
@@ -245,17 +237,22 @@ static unsigned int pressFrame() {
     return fw.original[fw.presses[fw.click]].frame;
 }
 
+// posisi klik (tekan) berikutnya sesudah input ke-p, ukuran macro = tidak ada
+static size_t nextPressIndex(size_t p) {
+    for (size_t i = p + 1; i < fw.original.size(); i++) {
+        if (fw.original[i].down) return i;
+    }
+    return fw.original.size();
+}
+
 // aturan lolos. Di ship, wave, swing: selamat sampai klik berikutnya.
 // Mode lain: harus selamat juga sesudah klik berikutnya (paling lama 0,5 detik)
-static unsigned int passTarget(unsigned int press, unsigned int next) {
+static unsigned int passTarget(unsigned int press, unsigned int next, unsigned int after) {
     if (!next) return press + 240;               // klik terakhir
     if (next > press + 480) return press + 480;  // maksimal 2 detik
     if (fw.steer) return std::max(next, press + 12);
     unsigned int target = next + 120;
-    if (fw.click + 2 < fw.presses.size()) {
-        unsigned int after = fw.original[fw.presses[fw.click + 2]].frame;
-        target = std::clamp(after, next + 24, next + 120);
-    }
+    if (after) target = std::clamp(after, next + 24, next + 120);
     return target;
 }
 
@@ -291,26 +288,51 @@ static bool shiftPress(size_t p, long long shift) {
     return true;
 }
 
+// geser waktu lepas saja sebanyak shift tick
+static bool shiftRelease(size_t r, long long shift) {
+    auto& release = bot.inputs[r];
+    auto same = [&release](MacroInput const& other) {
+        return other.button == release.button && other.player1 == release.player1;
+    };
+    long long frame = static_cast<long long>(release.frame) + shift;
+    for (size_t i = r; i-- > 0;) {
+        if (!same(bot.inputs[i])) continue;
+        if (frame <= static_cast<long long>(bot.inputs[i].frame)) return false;
+        break;
+    }
+    for (size_t i = r + 1; i < bot.inputs.size(); i++) {
+        if (!same(bot.inputs[i])) continue;
+        if (frame >= static_cast<long long>(bot.inputs[i].frame)) return false;
+        break;
+    }
+    release.frame = static_cast<unsigned int>(frame);
+    return true;
+}
+
 // susun macro untuk satu percobaan
 static bool buildTest() {
     bot.inputs = fw.original;
-    bool hasNext = fw.click + 1 < fw.presses.size();
-    size_t nextIndex = hasNext ? fw.presses[fw.click + 1] : 0;
+    size_t p = fw.presses[fw.click];
+    size_t nextIndex = nextPressIndex(p);
+    bool hasNext = nextIndex < fw.original.size();
+    size_t afterIndex = hasNext ? nextPressIndex(nextIndex) : fw.original.size();
+    unsigned int after = afterIndex < fw.original.size() ? fw.original[afterIndex].frame : 0;
     if (fw.stage != Measure::Test) { // macro asli, tanpa geseran
         fw.target = pressFrame() + 240;
         if (hasNext) {
             fw.target = std::max(fw.target,
-                passTarget(pressFrame(), bot.inputs[nextIndex].frame));
+                passTarget(pressFrame(), fw.original[nextIndex].frame, after));
         }
         return true;
     }
-    // tahap 2: klik berikutnya digeser dulu, baru klik yang diukur
-    if (fw.fix > 0 && !shiftPress(nextIndex, FIX_SHIFTS[fw.fix - 1])) return false;
-
-    size_t p = fw.presses[fw.click];
-    if (!shiftPress(p, fw.offset)) return false;
+    // tahap 2: klik berikutnya digeser dulu, baru input yang diukur
+    if (fw.fix > 0 && (!hasNext || !shiftPress(nextIndex, FIX_SHIFTS[fw.fix - 1]))) {
+        return false;
+    }
+    bool moved = fw.original[p].down ? shiftPress(p, fw.offset) : shiftRelease(p, fw.offset);
+    if (!moved) return false;
     fw.nextAt = hasNext ? bot.inputs[nextIndex].frame : 0;
-    fw.target = passTarget(bot.inputs[p].frame, fw.nextAt);
+    fw.target = passTarget(bot.inputs[p].frame, fw.nextAt, after);
     std::stable_sort(bot.inputs.begin(), bot.inputs.end(),
         [](MacroInput const& a, MacroInput const& b) { return a.frame < b.frame; });
     return true;
@@ -325,11 +347,17 @@ static void finishMeasure() {
 
 // mulai mengukur klik berikutnya
 static void beginClick() {
+    // lepas klik hanya diukur di ship, wave, swing, dan robot
+    while (!fw.original[fw.presses[fw.click]].down && fw.modes[fw.presses[fw.click]] == 0) {
+        fw.result[fw.click] = 0; // 0 = dilewati
+        fw.click++;
+        if (fw.click >= fw.presses.size()) return finishMeasure();
+    }
+    int mode = fw.modes[fw.presses[fw.click]];
     fw.offset = -1;
     fw.early = fw.late = 0;
     fw.fromStart = false;
-    fw.steer = false;
-    fw.sampled = false;
+    fw.steer = mode > 0 && (mode & 1);
     fw.fix = 0;
     fw.stage = Measure::Prepare;
     buildTest();
@@ -887,10 +915,13 @@ protected:
 
         fw.original = bot.inputs;
         fw.presses.clear();
+        bool hasPress = false;
         for (size_t i = 0; i < fw.original.size(); i++) {
-            if (fw.original[i].down) fw.presses.push_back(i);
+            fw.presses.push_back(i);
+            hasPress = hasPress || fw.original[i].down;
         }
-        if (fw.presses.empty()) return notify("Macro tidak punya klik");
+        if (!hasPress) return notify("Macro tidak punya klik");
+        fw.modes.assign(fw.original.size(), -1);
         fw.result.assign(fw.presses.size(), 0);
 
         this->setMode(BotMode::Replay);
@@ -1230,21 +1261,18 @@ class $modify(MyPlayLayer, PlayLayer) {
             return;
         }
 
-        // catat mode pemain saat klik (dipakai untuk aturan lolos)
-        if (fw.stage == Measure::Verify && (!fw.sampled || frame <= pressFrame())) {
-            auto player = fw.original[fw.presses[fw.click]].player1 ? m_player1 : m_player2;
-            if (player) {
-                fw.steer = player->m_isShip || player->m_isDart || player->m_isSwing;
-                fw.sampled = true;
-            }
-        }
-
         // mati sesudah target tetap lolos (10x: banyak tick per gambar)
         bool passed = fw.died ? fw.diedAt >= fw.target : (frame >= fw.target || finished);
         if (!passed && !fw.died) return;
 
         if (fw.stage == Measure::Verify) {
-            if (passed) return this->gotoStage(Measure::Test);
+            if (passed) {
+                size_t p = fw.presses[fw.click];
+                int mode = std::max(fw.modes[p], 0);
+                fw.steer = mode & 1;
+                if (!fw.original[p].down && !mode) return nextClick(0);
+                return this->gotoStage(Measure::Test);
+            }
             if (fw.fromStart) return this->macroDied();
             // titik ulang tidak akurat: cek lagi dari awal level
             fields->anchor = nullptr;
@@ -1307,7 +1335,7 @@ class $modify(MyPlayLayer, PlayLayer) {
 
         std::string text;
         if (fw.active) {
-            text = fmt::format("Mengukur klik {}/{}", fw.click + 1, fw.presses.size());
+            text = fmt::format("Mengukur input {}/{}", fw.click + 1, fw.presses.size());
         }
         else {
             int passed[11] = {};
@@ -1369,11 +1397,12 @@ class $modify(MyPlayLayer, PlayLayer) {
     }
 
     // lingkaran berwarna + angka di posisi pemain saat replay menekan klik
-    void addMark(unsigned int frame, bool player1) {
+    void addMark(size_t index, unsigned int frame, bool player1) {
         if (fw.active || fw.data.empty()) return;
         if (!Mod::get()->getSavedValue<bool>("window-show", true)) return;
         auto player = player1 ? m_player1 : m_player2;
-        int ticks = ticksAt(frame);
+        if (index >= fw.data.size() || fw.data[index].first != frame) return;
+        int ticks = fw.data[index].second;
         int slot = slotOf(ticks);
         if (!player || slot < 0 || !m_objectLayer) return;
 
@@ -1914,15 +1943,21 @@ class $modify(GJBaseGameLayer) {
             while (bot.next < inputs.size() && (bot.byPos
                 ? inputs[bot.next].x <= bot.tickX + 0.05f
                 : inputs[bot.next].frame <= bot.tick)) {
+                size_t index = bot.next;
                 auto input = inputs[bot.next++];
+                // saat mengukur (macro asli), catat mode pemain di input ini
+                if (fw.active && fw.stage != Measure::Test && index < fw.modes.size()) {
+                    if (auto player = input.player1 ? m_player1 : m_player2) {
+                        bool steer = player->m_isShip || player->m_isDart || player->m_isSwing;
+                        fw.modes[index] = steer ? 1 : (player->m_isRobot ? 2 : 0);
+                    }
+                }
                 bot.injecting = true;
                 this->handleButton(input.down, input.button, input.player1);
                 bot.injecting = false;
-                if (input.down) {
-                    auto play = PlayLayer::get();
-                    if (play && static_cast<GJBaseGameLayer*>(play) == this) {
-                        static_cast<MyPlayLayer*>(play)->addMark(input.frame, input.player1);
-                    }
+                auto play = PlayLayer::get();
+                if (play && static_cast<GJBaseGameLayer*>(play) == this) {
+                    static_cast<MyPlayLayer*>(play)->addMark(index, input.frame, input.player1);
                 }
             }
         }
