@@ -885,7 +885,18 @@ protected:
         page->addChild(m_list);
     }
 
-    void setMode(BotMode mode) {
+    // Record di level biasa: tutup menu, masuk Practice Mode, mulai dari awal
+    static void startPracticeRecord() {
+        auto play = PlayLayer::get();
+        if (!play) return;
+        auto scene = CCDirector::get()->getRunningScene();
+        if (auto pause = scene->getChildByType<PauseLayer>(0)) pause->onResume(nullptr);
+        play->togglePracticeMode(true);
+        play->resetLevelFromStart();
+        notify("Merekam di Practice Mode");
+    }
+
+    void setMode(BotMode mode, bool hint = true) {
         stopMeasure();
         bot.mode = mode;
         bot.next = 0;
@@ -896,7 +907,7 @@ protected:
             mod->setSettingValue<bool>("soft-toggle", true);
             m_cbfToggle->toggle(false);
         }
-        notify("Tekan Restart untuk mulai dari awal");
+        if (hint) notify("Tekan Restart untuk mulai dari awal");
     }
 
     void addSmallButton(char const* title, float x, float y, std::function<void()> action) {
@@ -999,7 +1010,14 @@ protected:
                 bot.inputs.clear();
                 m_replayToggle->toggle(false);
             }
-            this->setMode(value ? BotMode::Record : BotMode::Off);
+            bool practice = value && PlayLayer::get();
+            this->setMode(value ? BotMode::Record : BotMode::Off, !practice);
+            if (!practice) return;
+            // dijalankan setelah sentuhan tombol selesai, baru menu ditutup
+            geode::queueInMainThread([menu = Ref<ModMenu>(this)] {
+                menu->onClose(nullptr);
+                ModMenu::startPracticeRecord();
+            });
         });
         m_replayToggle = this->addRow("Replay", bot.mode == BotMode::Replay, 300.f, 222.f, [this](bool value) {
             if (value) m_recordToggle->toggle(false);
