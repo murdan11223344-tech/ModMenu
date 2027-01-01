@@ -96,9 +96,13 @@ static struct Bot {
 } bot;
 
 // ===================== FRAME WINDOW =====================
-// window = berapa frame (120 FPS) sebuah klik boleh dilakukan tanpa mati
-// 1 frame 120 FPS = 2 tick fisika game (240 per detik)
-static constexpr int TICKS_PER_FRAME = 2;
+// window = berapa frame (60 FPS) sebuah klik boleh dilakukan tanpa mati
+// fisika game 240 tick per detik
+static constexpr int TICKS_PER_FRAME = 2;  // replay bot & frame stepper: 120 FPS
+static constexpr int WINDOW_TICKS = 4;     // frame window: 60 FPS
+// tahap 2: geseran klik berikutnya yang dicoba (tick)
+static constexpr int FIX_SHIFTS[] = { -2, 2, -4, 4, -6, 6, -8, 8 };
+static constexpr int FIX_COUNT = 8;
 static struct Measure {
     bool active = false;   // sedang mengukur
     bool restart = false;  // ulang level di frame berikutnya
@@ -111,7 +115,9 @@ static struct Measure {
     std::vector<size_t> presses;  // posisi tiap klik di dalam macro
     std::vector<int> result;      // window tiap klik (11 = lebih dari 10)
     size_t click = 0;
-    int offset = 0, early = 0, late = 0; // dalam frame 120 FPS
+    int offset = 0, early = 0, late = 0; // dalam frame 60 FPS
+    int fix = 0;                  // tahap 2: 0 = klik berikutnya tidak digeser
+    unsigned int nextAt = 0;      // frame klik berikutnya di percobaan ini
     unsigned int target = 0;      // selamat sampai frame ini = berhasil
     unsigned int diedAt = 0;      // tick saat percobaan mati
     bool steer = false;           // klik ini di ship, wave, atau swing
@@ -199,7 +205,7 @@ static void notify(std::string const& message) {
 }
 
 static std::string windowKey() {
-    return "window120-" + bot.name; // hasil lama (240) tidak dipakai
+    return "window60-" + bot.name; // hasil lama (120/240) tidak dipakai
 }
 
 // hasil hanya dipakai kalau masih cocok dengan macro yang sedang dimuat
@@ -233,35 +239,27 @@ static unsigned int pressFrame() {
     return fw.original[fw.presses[fw.click]].frame;
 }
 
-// aturan lolos: selamat sampai klik berikutnya + sedikit (0,1 detik).
-// di ship, wave, dan swing cukup sampai klik berikutnya.
-static unsigned int passTarget(unsigned int press) {
-    if (fw.click + 1 >= fw.presses.size()) return press + 240; // klik terakhir
-    unsigned int next = fw.original[fw.presses[fw.click + 1]].frame;
-    unsigned int target = fw.steer ? next : next + 24;
-    // minimal sedikit sesudah klik, maksimal 2 detik supaya tidak lama
-    return std::clamp(target, press + 12, press + 480);
+// aturan lolos. Di ship, wave, swing: selamat sampai klik berikutnya.
+// Mode lain: harus selamat juga sesudah klik berikutnya (paling lama 0,5 detik)
+static unsigned int passTarget(unsigned int press, unsigned int next) {
+    if (!next) return press + 240;               // klik terakhir
+    if (next > press + 480) return press + 480;  // maksimal 2 detik
+    if (fw.steer) return std::max(next, press + 12);
+    unsigned int target = next + 120;
+    if (fw.click + 2 < fw.presses.size()) {
+        unsigned int after = fw.original[fw.presses[fw.click + 2]].frame;
+        target = std::clamp(after, next + 24, next + 120);
+    }
+    return target;
 }
 
-// susun macro untuk satu percobaan: klik ke-n digeser sebanyak offset.
+// geser satu klik (tekan + lepas) sebanyak shift tick.
 // false = geseran itu tidak mungkin (menabrak klik lain)
-static bool buildTest() {
-    bot.inputs = fw.original;
-    if (fw.stage != Measure::Test) { // macro asli, tanpa geseran
-        // cek macro asli: harus mencakup jarak yang dipakai saat menguji
-        fw.target = pressFrame() + 240;
-        if (fw.click + 1 < fw.presses.size()) {
-            unsigned int next = fw.original[fw.presses[fw.click + 1]].frame;
-            fw.target = std::max(fw.target, std::min(next + 24, pressFrame() + 480));
-        }
-        return true;
-    }
-    size_t p = fw.presses[fw.click];
+static bool shiftPress(size_t p, long long shift) {
     auto& press = bot.inputs[p];
     auto same = [&press](MacroInput const& other) {
         return other.button == press.button && other.player1 == press.player1;
     };
-    long long shift = fw.offset * TICKS_PER_FRAME;
     long long frame = static_cast<long long>(press.frame) + shift;
     if (frame < 0) return false;
     for (size_t i = p; i-- > 0;) {
@@ -284,7 +282,29 @@ static bool buildTest() {
         bot.inputs[release].frame = static_cast<unsigned int>(up);
     }
     press.frame = static_cast<unsigned int>(frame);
-    fw.target = passTarget(press.frame);
+    return true;
+}
+
+// susun macro untuk satu percobaan
+static bool buildTest() {
+    bot.inputs = fw.original;
+    bool hasNext = fw.click + 1 < fw.presses.size();
+    size_t nextIndex = hasNext ? fw.presses[fw.click + 1] : 0;
+    if (fw.stage != Measure::Test) { // macro asli, tanpa geseran
+        fw.target = pressFrame() + 240;
+        if (hasNext) {
+            fw.target = std::max(fw.target,
+                passTarget(pressFrame(), bot.inputs[nextIndex].frame));
+        }
+        return true;
+    }
+    // tahap 2: klik berikutnya digeser dulu, baru klik yang diukur
+    if (fw.fix > 0 && !shiftPress(nextIndex, FIX_SHIFTS[fw.fix - 1])) return false;
+
+    size_t p = fw.presses[fw.click];
+    if (!shiftPress(p, static_cast<long long>(fw.offset) * WINDOW_TICKS)) return false;
+    fw.nextAt = hasNext ? bot.inputs[nextIndex].frame : 0;
+    fw.target = passTarget(bot.inputs[p].frame, fw.nextAt);
     std::stable_sort(bot.inputs.begin(), bot.inputs.end(),
         [](MacroInput const& a, MacroInput const& b) { return a.frame < b.frame; });
     return true;
@@ -304,6 +324,7 @@ static void beginClick() {
     fw.fromStart = false;
     fw.steer = false;
     fw.sampled = false;
+    fw.fix = 0;
     fw.stage = Measure::Prepare;
     buildTest();
     fw.restart = true;
@@ -877,7 +898,7 @@ protected:
         this->startPage(m_windowPage);
         loadWindows();
 
-        this->pageText("Frame Window (120 FPS)", 228.f, 0.55f);
+        this->pageText("Frame Window (60 FPS)", 228.f, 0.55f);
 
         // "Frame" + roda gigi: mengatur warna (tanpa centang)
         auto area = CCNode::create();
@@ -1141,7 +1162,7 @@ class $modify(MyPlayLayer, PlayLayer) {
     // titik ulang harus lebih awal dari geseran klik paling cepat
     bool anchorFits() {
         auto fields = m_fields.self();
-        return fields->anchor && fields->anchorFrame + 24 <= pressFrame();
+        return fields->anchor && fields->anchorFrame + 44 <= pressFrame();
     }
 
     void gotoStage(Measure::Stage stage) {
@@ -1180,10 +1201,10 @@ class $modify(MyPlayLayer, PlayLayer) {
                 else this->macroDied();
                 return;
             }
-            // simpan titik ulang 24-96 tick sebelum klik
-            if (frame + 96 < pressFrame() && !finished) return;
-            bool recent = this->anchorFits() && fields->anchorFrame + 96 >= pressFrame();
-            if (!recent && frame + 24 <= pressFrame() && frame > 30) {
+            // simpan titik ulang 44-120 tick sebelum klik
+            if (frame + 120 < pressFrame() && !finished) return;
+            bool recent = this->anchorFits() && fields->anchorFrame + 120 >= pressFrame();
+            if (!recent && frame + 44 <= pressFrame() && frame > 30) {
                 if (auto checkpoint = this->createStepCheckpoint()) {
                     fields->anchor = checkpoint;
                     fields->anchorFrame = frame;
@@ -1218,6 +1239,18 @@ class $modify(MyPlayLayer, PlayLayer) {
             fw.fromStart = true;
             return this->gotoStage(Measure::Verify);
         }
+        // tahap 2: lewat klik berikutnya tapi mati -> geser klik berikutnya
+        bool tryFix = fw.fix > 0 ||
+            (!fw.steer && fw.nextAt && fw.diedAt >= fw.nextAt);
+        if (!passed && tryFix) {
+            while (fw.fix < FIX_COUNT) {
+                fw.fix++;
+                if (!buildTest()) continue;
+                fw.restart = true;
+                return;
+            }
+        }
+        fw.fix = 0;
         nextTest(passed);
     }
 
