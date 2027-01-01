@@ -95,9 +95,10 @@ static struct Bot {
 } bot;
 
 // ===================== FRAME WINDOW =====================
-// window = berapa frame (60 FPS) sebuah klik boleh dilakukan tanpa mati
-// fisika game 240 tick per detik
-static constexpr int WINDOW_TICKS = 4;     // frame window: 60 FPS
+// window = berapa lama sebuah klik boleh dilakukan tanpa mati, diukur per tick
+// fisika game 240 tick per detik; 1 frame 60 FPS = 4 tick
+static constexpr int WINDOW_TICKS = 4;
+static constexpr int MAX_TICKS = 10 * WINDOW_TICKS; // lebih dari 10 frame dilewati
 // tahap 2: geseran klik berikutnya yang dicoba (tick)
 static constexpr int FIX_SHIFTS[] = { -2, 2, -4, 4, -6, 6, -8, 8 };
 static constexpr int FIX_COUNT = 8;
@@ -111,12 +112,10 @@ static struct Measure {
     bool fromStart = false; // titik ulang tidak akurat: ulang dari awal
     std::vector<MacroInput> original;
     std::vector<size_t> presses;  // posisi tiap klik di dalam macro
-    // window tiap klik: 1-10, 11 = lebih dari 10 (tidak ditampilkan),
-    // negatif = 0 frame (angkanya = lebar dalam tick 1/240 detik)
+    // lebar window tiap klik dalam tick (1/240 detik)
     std::vector<int> result;
-    bool fine = false;            // sedang cek ulang per tick (0 frame?)
     size_t click = 0;
-    int offset = 0, early = 0, late = 0; // dalam frame 60 FPS
+    int offset = 0, early = 0, late = 0; // dalam tick
     int fix = 0;                  // tahap 2: 0 = klik berikutnya tidak digeser
     unsigned int nextAt = 0;      // frame klik berikutnya di percobaan ini
     unsigned int target = 0;      // selamat sampai frame ini = berhasil
@@ -148,18 +147,18 @@ static std::string frameName(int slot) {
     return fmt::format("{}", slot);
 }
 
-// baris untuk sebuah window: 0-10, -1 = lebih dari 10 (dilewati)
-static int slotOf(int window) {
-    if (window > 10) return -1;
-    return window <= 0 ? 0 : window;
+// baris untuk sebuah window: 0-10 frame, -1 = lebih dari 10 (dilewati)
+static int slotOf(int ticks) {
+    if (ticks <= 0 || ticks > MAX_TICKS) return -1;
+    return ticks / WINDOW_TICKS; // 9 tick = 2,25 frame, masuk baris 2
 }
 
-// baris milik klik pada frame ini, -1 = belum diukur atau lebih dari 10
-static int slotAt(unsigned int frame) {
-    for (auto const& [press, window] : fw.data) {
-        if (press == frame) return slotOf(window);
+// lebar window (tick) klik pada frame ini, 0 = belum diukur
+static int ticksAt(unsigned int frame) {
+    for (auto const& [press, ticks] : fw.data) {
+        if (press == frame) return ticks;
     }
-    return -1;
+    return 0;
 }
 
 static void stopMeasure() {
@@ -212,7 +211,7 @@ static void notify(std::string const& message) {
 }
 
 static std::string windowKey() {
-    return "window60-" + bot.name; // hasil lama (120/240) tidak dipakai
+    return "windowtick-" + bot.name; // hasil lama tidak dipakai
 }
 
 // hasil hanya dipakai kalau masih cocok dengan macro yang sedang dimuat
@@ -309,8 +308,7 @@ static bool buildTest() {
     if (fw.fix > 0 && !shiftPress(nextIndex, FIX_SHIFTS[fw.fix - 1])) return false;
 
     size_t p = fw.presses[fw.click];
-    int unit = fw.fine ? 1 : WINDOW_TICKS;
-    if (!shiftPress(p, static_cast<long long>(fw.offset) * unit)) return false;
+    if (!shiftPress(p, fw.offset)) return false;
     fw.nextAt = hasNext ? bot.inputs[nextIndex].frame : 0;
     fw.target = passTarget(bot.inputs[p].frame, fw.nextAt);
     std::stable_sort(bot.inputs.begin(), bot.inputs.end(),
@@ -333,7 +331,6 @@ static void beginClick() {
     fw.steer = false;
     fw.sampled = false;
     fw.fix = 0;
-    fw.fine = false;
     fw.stage = Measure::Prepare;
     buildTest();
     fw.restart = true;
@@ -349,11 +346,9 @@ static void nextClick(int result) {
 
 // lanjut ke percobaan berikutnya setelah tahu selamat atau mati
 static void nextTest(bool passed) {
-    // batas geseran: 10 frame, atau 3 tick saat cek 0 frame
-    int limit = fw.fine ? 3 : 10;
     if (fw.offset < 0) { // menguji lebih cepat
         if (passed) fw.early++;
-        if (passed && fw.early < limit) fw.offset--;
+        if (passed && fw.early < MAX_TICKS) fw.offset--;
         else fw.offset = 1;
     }
     else { // menguji lebih lambat
@@ -361,16 +356,9 @@ static void nextTest(bool passed) {
             fw.late++;
             fw.offset++;
         }
-        int done = fw.fine ? fw.late : fw.early + fw.late;
-        if (!passed || done >= limit) {
-            int width = 1 + fw.early + fw.late;
-            // kurang dari 1 frame 60 FPS (4 tick) = 0 frame
-            if (fw.fine) return nextClick(width < WINDOW_TICKS ? -width : 1);
-            if (width > 1) return nextClick(std::min(width, 11));
-            // terbaca 1 frame: cek ulang lebih teliti
-            fw.fine = true;
-            fw.early = fw.late = 0;
-            fw.offset = -1;
+        if (!passed || fw.early + fw.late >= MAX_TICKS) {
+            // MAX_TICKS + 1 = lebih dari 10 frame
+            return nextClick(std::min(1 + fw.early + fw.late, MAX_TICKS + 1));
         }
     }
     if (!buildTest()) return nextTest(false);
@@ -1351,11 +1339,11 @@ class $modify(MyPlayLayer, PlayLayer) {
             }
 
             // di bawah daftar: ketelitian yang dibutuhkan klik terakhir
-            int last = 11; // 11 = belum ada
-            for (auto const& [frame, window] : fw.data) {
-                if (frame <= m_gameState.m_currentProgress && window <= 10) last = window;
+            int last = 0; // lebar (tick) klik terakhir, 0 = belum ada
+            for (auto const& [frame, ticks] : fw.data) {
+                if (frame <= m_gameState.m_currentProgress && slotOf(ticks) >= 0) last = ticks;
             }
-            if (last <= 10) {
+            if (last) {
                 if (!fields->rate) {
                     auto label = CCLabelBMFont::create("", "bigFont.fnt");
                     label->setAnchorPoint({0.f, 1.f});
@@ -1364,8 +1352,7 @@ class $modify(MyPlayLayer, PlayLayer) {
                     m_uiLayer->addChild(label, 100);
                     fields->rate = label;
                 }
-                // lama window: frame 1/60 detik, atau tick 1/240 untuk 0 frame
-                double seconds = last > 0 ? last / 60.0 : std::max(-last, 1) / 240.0;
+                double seconds = last / 240.0;
                 auto line = fmt::format("{:.2f}ms\n{:.0f}Hz", seconds * 1000.0, 1.0 / seconds);
                 fields->rate->setString(line.c_str());
                 fields->rate->setPosition({8.f, y - 2.f});
@@ -1386,7 +1373,8 @@ class $modify(MyPlayLayer, PlayLayer) {
         if (fw.active || fw.data.empty()) return;
         if (!Mod::get()->getSavedValue<bool>("window-show", true)) return;
         auto player = player1 ? m_player1 : m_player2;
-        int slot = slotAt(frame);
+        int ticks = ticksAt(frame);
+        int slot = slotOf(ticks);
         if (!player || slot < 0 || !m_objectLayer) return;
 
         auto fields = m_fields.self();
@@ -1415,7 +1403,8 @@ class $modify(MyPlayLayer, PlayLayer) {
         ring->setPosition(position);
         fields->marks->addChild(ring);
 
-        auto number = CCLabelBMFont::create(frameName(slot).c_str(), "bigFont.fnt");
+        auto number = CCLabelBMFont::create(
+            fmt::format("{}", ticks / 4.0).c_str(), "bigFont.fnt");
         number->setAnchorPoint({1.f, 0.5f});
         number->setScale(0.45f);
         number->setColor(color);
