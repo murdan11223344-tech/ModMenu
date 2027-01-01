@@ -18,6 +18,7 @@
 #include <Geode/modify/LevelEditorLayer.hpp>
 #include <Geode/modify/EditorPauseLayer.hpp>
 #include <Geode/ui/TextInput.hpp>
+#include <Geode/ui/ColorPickPopup.hpp>
 #include <Geode/ui/Notification.hpp>
 #include <Geode/utils/file.hpp>
 #include <sstream>
@@ -110,6 +111,36 @@ static struct Measure {
     unsigned int target = 0;      // selamat sampai frame ini = berhasil
     std::vector<std::pair<unsigned int, int>> data; // frame klik, window
 } fw;
+
+// warna tiap frame window (1-10, 11 = lebih dari 10)
+static int defaultColor(int slot) {
+    static int const colors[11] = {
+        0xFF698C, 0xFF503C, 0xFFA532, 0xFFF064, 0x6EE66E, 0x6EF0FF,
+        0x6EB9FF, 0x6EB9FF, 0x7882FF, 0x7882FF, 0xB97DFF
+    };
+    return colors[std::clamp(slot, 1, 11) - 1];
+}
+
+static std::string colorKey(int slot) {
+    return fmt::format("color-{}", slot);
+}
+
+static ccColor3B frameColor(int slot) {
+    int value = Mod::get()->getSavedValue<int>(colorKey(slot), defaultColor(slot));
+    return ccc3((value >> 16) & 255, (value >> 8) & 255, value & 255);
+}
+
+static std::string frameName(int slot) {
+    return slot == 11 ? std::string(">10") : fmt::format("{}", slot);
+}
+
+// window milik klik pada frame ini, 0 = belum diukur
+static int windowAt(unsigned int frame) {
+    for (auto const& [press, window] : fw.data) {
+        if (press == frame) return std::clamp(window, 1, 11);
+    }
+    return 0;
+}
 
 static void stopMeasure() {
     if (!fw.active) return;
@@ -533,6 +564,90 @@ public:
     }
 };
 
+// ===================== WARNA FRAME (roda gigi) =====================
+class FramePopup : public geode::Popup {
+protected:
+    CCLayerColor* m_boxes[11] = {};
+    CCLabelBMFont* m_names[11] = {};
+
+    void refresh() {
+        for (int i = 0; i < 11; i++) {
+            auto color = frameColor(i + 1);
+            m_boxes[i]->setColor(color);
+            m_names[i]->setColor(color);
+        }
+    }
+
+    void pick(int slot) {
+        auto popup = ColorPickPopup::create(frameColor(slot));
+        popup->setCallback([this, slot](ccColor4B const& color) {
+            int value = (color.r << 16) | (color.g << 8) | color.b;
+            Mod::get()->setSavedValue<int>(colorKey(slot), value);
+            this->refresh();
+        });
+        popup->show();
+    }
+
+    bool init() {
+        if (!Popup::init(320.f, 250.f)) return false;
+        this->setTitle("Warna Frame");
+
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        m_mainLayer->addChild(menu);
+
+        for (int i = 0; i < 11; i++) {
+            int slot = i + 1;
+            // kolom kiri: 1-6, kolom kanan: 7 sampai >10
+            float x = i < 6 ? 30.f : 180.f;
+            float y = 198.f - 28.f * (i % 6);
+
+            auto name = CCLabelBMFont::create(
+                fmt::format("{} frame", frameName(slot)).c_str(), "bigFont.fnt");
+            name->setAnchorPoint({0.f, 0.5f});
+            name->limitLabelWidth(75.f, 0.45f, 0.1f);
+            name->setPosition({x, y});
+            m_mainLayer->addChild(name);
+            m_names[i] = name;
+
+            // kotak warna, ditekan untuk memilih warna
+            auto area = CCNode::create();
+            area->setContentSize({34.f, 22.f});
+            auto box = CCLayerColor::create({255, 255, 255, 255}, 34.f, 22.f);
+            area->addChild(box);
+            m_boxes[i] = box;
+            auto button = CCMenuItemExt::createSpriteExtra(area, [this, slot](auto) { this->pick(slot); });
+            button->setPosition({x + 100.f, y});
+            menu->addChild(button);
+        }
+
+        auto reset = ButtonSprite::create("Reset");
+        reset->setScale(0.7f);
+        auto resetButton = CCMenuItemExt::createSpriteExtra(reset, [this](auto) {
+            for (int slot = 1; slot <= 11; slot++) {
+                Mod::get()->setSavedValue<int>(colorKey(slot), defaultColor(slot));
+            }
+            this->refresh();
+        });
+        resetButton->setPosition({160.f, 24.f});
+        menu->addChild(resetButton);
+
+        this->refresh();
+        return true;
+    }
+
+public:
+    static FramePopup* create() {
+        auto ret = new FramePopup;
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+};
+
 // ===================== MENU =====================
 class ModMenu : public geode::Popup {
 protected:
@@ -741,16 +856,35 @@ protected:
         this->startPage(m_windowPage);
         loadWindows();
 
-        this->pageText("Frame Window (240 FPS)", 222.f, 0.55f);
+        this->pageText("Frame Window (240 FPS)", 228.f, 0.55f);
+
+        // "Frame" + roda gigi: mengatur warna (tanpa centang)
+        auto area = CCNode::create();
+        area->setContentSize({120.f, 26.f});
+        auto name = CCLabelBMFont::create("Frame", "bigFont.fnt");
+        name->setScale(0.5f);
+        name->setPosition({45.f, 13.f});
+        area->addChild(name);
+        if (auto gear = CCSprite::createWithSpriteFrameName("GJ_optionsBtn_001.png")) {
+            gear->setScale(22.f / gear->getContentSize().width);
+            gear->setPosition({100.f, 13.f});
+            area->addChild(gear);
+        }
+        auto frameButton = CCMenuItemExt::createSpriteExtra(area, [](auto) {
+            FramePopup::create()->show();
+        });
+        frameButton->setPosition({282.f, 200.f});
+        m_list->addChild(frameButton);
+
         this->addRow("Tampilkan Penghitung",
-            Mod::get()->getSavedValue<bool>("window-show", true), 190.f, 184.f,
+            Mod::get()->getSavedValue<bool>("window-show", true), 190.f, 172.f,
             [](bool value) { Mod::get()->setSavedValue<bool>("window-show", value); },
             200.f);
 
         size_t clicks = 0;
         for (auto const& input : bot.inputs) clicks += input.down ? 1 : 0;
-        this->pageText(fmt::format("Macro: {} ({} klik)", bot.name, clicks), 148.f, 0.45f);
-        this->pageText(fw.data.empty() ? "Belum diukur" : "Sudah diukur", 122.f, 0.45f);
+        this->pageText(fmt::format("Macro: {} ({} klik)", bot.name, clicks), 142.f, 0.45f);
+        this->pageText(fw.data.empty() ? "Belum diukur" : "Sudah diukur", 118.f, 0.45f);
 
         this->addSmallButton("Ukur", 222.f, 80.f, [this] { this->startMeasure(); });
         this->addSmallButton("Stop", 342.f, 80.f, [] {
@@ -960,6 +1094,8 @@ class $modify(MyPlayLayer, PlayLayer) {
 
         std::unordered_map<CCMotionStreak*, float> fades; // kecepatan pudar asli
         CCLabelBMFont* windowText = nullptr; // penghitung frame window
+        CCLabelBMFont* rows[11] = {};        // satu baris per frame window
+        Ref<CCNode> marks;                   // lingkaran di tempat klik
         Ref<CheckpointObject> anchor;        // titik ulang pengukuran
         unsigned int anchorFrame = 0;
     };
@@ -1073,6 +1209,10 @@ class $modify(MyPlayLayer, PlayLayer) {
         auto fields = m_fields.self();
         bool show = fw.active || (bot.mode == BotMode::Replay && !fw.data.empty() &&
             Mod::get()->getSavedValue<bool>("window-show", true));
+        for (auto row : fields->rows) {
+            if (row) row->setVisible(false);
+        }
+        if (fields->marks) fields->marks->setVisible(show && !fw.active);
         if (!show) {
             if (fields->windowText) fields->windowText->setVisible(false);
             return;
@@ -1103,14 +1243,74 @@ class $modify(MyPlayLayer, PlayLayer) {
                 if (frame <= m_gameState.m_currentProgress) passed[slot]++;
             }
             text = "Frame Window";
+            auto size = CCDirector::get()->getWinSize();
+            float y = size.height - 53.f;
             for (int i = 1; i <= 11; i++) {
                 if (!total[i]) continue;
-                auto name = i == 11 ? std::string(">10") : fmt::format("{}", i);
-                text += fmt::format("\n{} frame: {}", name, passed[i]);
+                auto& row = fields->rows[i - 1];
+                if (!row) {
+                    row = CCLabelBMFont::create("", "bigFont.fnt");
+                    row->setAnchorPoint({0.f, 1.f});
+                    row->setScale(0.35f);
+                    m_uiLayer->addChild(row, 100);
+                }
+                auto line = fmt::format("{} frame: {}", frameName(i), passed[i]);
+                row->setString(line.c_str());
+                row->setColor(frameColor(i));
+                row->setPosition({8.f, y});
+                row->setVisible(true);
+                y -= 12.f;
             }
         }
         fields->windowText->setVisible(true);
         fields->windowText->setString(text.c_str());
+    }
+
+    void clearMarks() {
+        auto fields = m_fields.self();
+        if (fields->marks) fields->marks->removeAllChildren();
+    }
+
+    // lingkaran berwarna + angka di posisi pemain saat replay menekan klik
+    void addMark(unsigned int frame, bool player1) {
+        if (fw.active || fw.data.empty()) return;
+        if (!Mod::get()->getSavedValue<bool>("window-show", true)) return;
+        auto player = player1 ? m_player1 : m_player2;
+        int window = windowAt(frame);
+        if (!player || !window || !m_objectLayer) return;
+
+        auto fields = m_fields.self();
+        if (!fields->marks) {
+            auto node = CCNode::create();
+            m_objectLayer->addChild(node, 1000);
+            fields->marks = node;
+        }
+
+        auto color = frameColor(window);
+        auto position = player->m_position;
+
+        // cincin digambar dari 24 garis pendek
+        auto ring = CCDrawNode::create();
+        auto fill = ccc4f(color.r / 255.f, color.g / 255.f, color.b / 255.f, 1.f);
+        constexpr int parts = 24;
+        constexpr float radius = 11.f;
+        for (int i = 0; i < parts; i++) {
+            float a = 6.2831853f * i / parts;
+            float b = 6.2831853f * (i + 1) / parts;
+            ring->drawSegment(
+                ccp(radius * std::cos(a), radius * std::sin(a)),
+                ccp(radius * std::cos(b), radius * std::sin(b)),
+                1.5f, fill);
+        }
+        ring->setPosition(position);
+        fields->marks->addChild(ring);
+
+        auto number = CCLabelBMFont::create(frameName(window).c_str(), "bigFont.fnt");
+        number->setAnchorPoint({1.f, 0.5f});
+        number->setScale(0.45f);
+        number->setColor(color);
+        number->setPosition({position.x - radius - 4.f, position.y});
+        fields->marks->addChild(number);
     }
 
     void setTrail(PlayerObject* player, bool visible) {
@@ -1311,6 +1511,7 @@ class $modify(MyPlayLayer, PlayLayer) {
         auto frame = m_gameState.m_currentProgress;
         if (bot.mode == BotMode::Record && !bot.rewinding) cutInputs(frame);
         if (!fw.active && bot.mode == BotMode::Replay) loadWindows();
+        this->clearMarks();
         seekMacro(this, frame, m_startPosObject != nullptr);
     }
 
@@ -1603,6 +1804,12 @@ class $modify(GJBaseGameLayer) {
                 bot.injecting = true;
                 this->handleButton(input.down, input.button, input.player1);
                 bot.injecting = false;
+                if (input.down) {
+                    auto play = PlayLayer::get();
+                    if (play && static_cast<GJBaseGameLayer*>(play) == this) {
+                        static_cast<MyPlayLayer*>(play)->addMark(input.frame, input.player1);
+                    }
+                }
             }
         }
 
