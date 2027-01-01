@@ -1346,24 +1346,29 @@ class $modify(MyPlayLayer, PlayLayer) {
                 total[slot]++;
                 if (frame <= m_gameState.m_currentProgress) passed[slot]++;
             }
-            text = "Frame Window";
             auto size = CCDirector::get()->getWinSize();
-            float y = size.height - 53.f;
+            float y = size.height - 40.f;
+            // ukuran 2x; dikecilkan kalau barisnya tidak muat di layar
+            int count = 0;
+            for (int i = 0; i <= 10; i++) count += total[i] ? 1 : 0;
+            float needed = count * 24.f + 50.f; // baris angka + ms/Hz
+            float fit = std::min(1.f, (y - 6.f) / needed);
+            float scale = 0.7f * fit;
             for (int i = 0; i <= 10; i++) {
                 if (!total[i]) continue;
                 auto& row = fields->rows[i];
                 if (!row) {
                     row = CCLabelBMFont::create("", "bigFont.fnt");
                     row->setAnchorPoint({0.f, 1.f});
-                    row->setScale(0.35f);
                     m_uiLayer->addChild(row, 100);
                 }
-                auto line = fmt::format("{} frame: {}", frameName(i), passed[i]);
+                auto line = fmt::format("{}: {}", frameName(i), passed[i]);
+                row->setScale(scale);
                 row->setString(line.c_str());
                 row->setColor(frameColor(i));
                 row->setPosition({8.f, y});
                 row->setVisible(true);
-                y -= 12.f;
+                y -= 24.f * fit;
             }
 
             // di bawah daftar: ketelitian yang dibutuhkan klik terakhir
@@ -1375,19 +1380,20 @@ class $modify(MyPlayLayer, PlayLayer) {
                 if (!fields->rate) {
                     auto label = CCLabelBMFont::create("", "bigFont.fnt");
                     label->setAnchorPoint({0.f, 1.f});
-                    label->setScale(0.35f);
                     label->setColor(ccc3(220, 220, 220));
                     m_uiLayer->addChild(label, 100);
                     fields->rate = label;
                 }
                 double seconds = last / 240.0;
                 auto line = fmt::format("{:.2f}ms\n{:.0f}Hz", seconds * 1000.0, 1.0 / seconds);
+                fields->rate->setScale(scale);
                 fields->rate->setString(line.c_str());
                 fields->rate->setPosition({8.f, y - 2.f});
                 fields->rate->setVisible(true);
             }
         }
-        fields->windowText->setVisible(true);
+        // judul dihapus: teks ini hanya untuk "Mengukur input"
+        fields->windowText->setVisible(fw.active);
         fields->windowText->setString(text.c_str());
     }
 
