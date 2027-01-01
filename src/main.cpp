@@ -92,13 +92,11 @@ static struct Bot {
     bool byPos = false;       // replay mengikuti posisi (mulai dari start pos)
     bool restoreHeld = false; // tekan ulang tombol yang sedang tertahan
     bool speedOn = false;     // speed hack aktif atau tidak
-    std::vector<MacroInput> queue; // klik saat Record yang menunggu grid 120 FPS
 } bot;
 
 // ===================== FRAME WINDOW =====================
 // window = berapa frame (60 FPS) sebuah klik boleh dilakukan tanpa mati
 // fisika game 240 tick per detik
-static constexpr int TICKS_PER_FRAME = 2;  // replay bot & frame stepper: 120 FPS
 static constexpr int WINDOW_TICKS = 4;     // frame window: 60 FPS
 // tahap 2: geseran klik berikutnya yang dicoba (tick)
 static constexpr int FIX_SHIFTS[] = { -2, 2, -4, 4, -6, 6, -8, 8 };
@@ -865,7 +863,6 @@ protected:
         stopMeasure();
         bot.mode = mode;
         bot.next = 0;
-        bot.queue.clear();
         if (mode == BotMode::Off) return;
 
         // CBF tidak cocok dengan bot, jadi dimatikan
@@ -1479,7 +1476,7 @@ class $modify(MyPlayLayer, PlayLayer) {
         fields->holdTime += dt;
         if (fields->holdTime < 0.25f) return; // ketukan biasa = 1 frame
         fields->held = true;
-        fields->holdSteps += dt * 120.f * 0.20f;
+        fields->holdSteps += dt * 240.f * 0.20f;
         if (fields->holdSteps >= 1.f) {
             fields->holdSteps = std::min(fields->holdSteps - 1.f, 1.f);
             this->stepForward();
@@ -1633,7 +1630,6 @@ class $modify(MyPlayLayer, PlayLayer) {
         PlayLayer::resetLevel();
         bot.resetting = false;
         bot.pending = false;
-        bot.queue.clear();
         m_fields->botUsed = bot.mode == BotMode::Replay;
 
         // frame sekarang: 0, atau frame checkpoint di practice mode
@@ -1821,7 +1817,6 @@ class $modify(LevelEditorLayer) {
         bot.resetting = true;
         LevelEditorLayer::onPlaytest();
         bot.resetting = false;
-        bot.queue.clear();
         editorStart = m_gameState.m_currentProgress;
         if (bot.mode == BotMode::Record) cutInputs(0); // rekam dari awal
         seekMacro(this, 0, playerX(this) > 30.f);
@@ -1858,14 +1853,17 @@ class $modify(GJBaseGameLayer) {
                 if (!bot.pending) return; // game diam sampai tombol > ditekan
                 bot.pending = false;
                 bot.stepping = true;
-                // maju sampai grid 120 FPS berikutnya (2 tick)
-                auto target = (m_gameState.m_currentProgress / TICKS_PER_FRAME + 1) * TICKS_PER_FRAME;
-                // setelah mundur, game bisa melewatkan langkah pertama: ulangi
-                for (int i = 0; i < 5 && m_gameState.m_currentProgress < target; i++) {
-                    if (m_player1 && m_player1->m_isDead) break;
-                    GJBaseGameLayer::update(1.f / 240.f);
-                }
+                auto before = m_gameState.m_currentProgress;
+                GJBaseGameLayer::update(1.f / 240.f);
                 bot.stepping = false;
+
+                // setelah mundur, game bisa melewatkan langkah pertama: ulangi
+                static int retries = 0;
+                if (m_gameState.m_currentProgress == before && retries < 3) {
+                    retries++;
+                    bot.pending = true;
+                }
+                else retries = 0;
                 return;
             }
         }
@@ -1885,10 +1883,11 @@ class $modify(GJBaseGameLayer) {
         if (botActive(this)) {
             // saat replay, sentuhan jari diabaikan
             if (bot.mode == BotMode::Replay && !bot.injecting && !bot.resetting) return;
-            if (bot.mode == BotMode::Record && !bot.injecting && !bot.resetting) {
-                // ditahan dulu, diterapkan di processCommands pada grid 120 FPS
-                bot.queue.push_back({ 0, down, button, isPlayer1, 0.f });
-                return;
+            if (bot.mode == BotMode::Record) {
+                // catat frame yang sama dengan yang dicek saat replay
+                unsigned int frame = bot.inCommands ? bot.tick : botFrame(this);
+                float x = bot.inCommands ? bot.tickX : playerX(this);
+                bot.inputs.push_back({ frame, down, button, isPlayer1, x });
             }
         }
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
@@ -1937,30 +1936,6 @@ class $modify(GJBaseGameLayer) {
                     }
                 }
             }
-        }
-
-        // Record di grid 120 FPS: klik dicatat dan diterapkan di tempat yang
-        // sama dengan replay, jadi hasilnya persis sama
-        if (bot.mode == BotMode::Record && bot.tick % TICKS_PER_FRAME == 0) {
-            std::vector<std::pair<int, bool>> used; // 1 kejadian per tombol
-            std::vector<MacroInput> later;
-            auto queue = std::move(bot.queue);
-            bot.queue.clear();
-            for (auto input : queue) {
-                std::pair<int, bool> key{input.button, input.player1};
-                if (std::find(used.begin(), used.end(), key) != used.end()) {
-                    later.push_back(input); // ketuk sangat cepat: frame berikutnya
-                    continue;
-                }
-                used.push_back(key);
-                input.frame = bot.tick;
-                input.x = bot.tickX;
-                bot.inputs.push_back(input);
-                bot.injecting = true;
-                this->handleButton(input.down, input.button, input.player1);
-                bot.injecting = false;
-            }
-            bot.queue.insert(bot.queue.begin(), later.begin(), later.end());
         }
 
         bot.inCommands = true;
