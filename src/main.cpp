@@ -112,6 +112,9 @@ static struct Measure {
     size_t click = 0;
     int offset = 0, early = 0, late = 0; // dalam frame 120 FPS
     unsigned int target = 0;      // selamat sampai frame ini = berhasil
+    unsigned int diedAt = 0;      // tick saat percobaan mati
+    bool steer = false;           // klik ini di ship, wave, atau swing
+    bool sampled = false;
     std::vector<std::pair<unsigned int, int>> data; // frame klik, window
 } fw;
 
@@ -229,12 +232,27 @@ static unsigned int pressFrame() {
     return fw.original[fw.presses[fw.click]].frame;
 }
 
-// susun macro untuk satu percobaan: klik ke-n digeser sebanyak offset tick.
+// aturan lolos: selamat sampai klik berikutnya + sedikit (0,1 detik).
+// di ship, wave, dan swing cukup sampai klik berikutnya.
+static unsigned int passTarget(unsigned int press) {
+    if (fw.click + 1 >= fw.presses.size()) return press + 240; // klik terakhir
+    unsigned int next = fw.original[fw.presses[fw.click + 1]].frame;
+    unsigned int target = fw.steer ? next : next + 24;
+    // minimal sedikit sesudah klik, maksimal 2 detik supaya tidak lama
+    return std::clamp(target, press + 12, press + 480);
+}
+
+// susun macro untuk satu percobaan: klik ke-n digeser sebanyak offset.
 // false = geseran itu tidak mungkin (menabrak klik lain)
 static bool buildTest() {
     bot.inputs = fw.original;
     if (fw.stage != Measure::Test) { // macro asli, tanpa geseran
+        // cek macro asli: harus mencakup jarak yang dipakai saat menguji
         fw.target = pressFrame() + 240;
+        if (fw.click + 1 < fw.presses.size()) {
+            unsigned int next = fw.original[fw.presses[fw.click + 1]].frame;
+            fw.target = std::max(fw.target, std::min(next + 24, pressFrame() + 480));
+        }
         return true;
     }
     size_t p = fw.presses[fw.click];
@@ -265,7 +283,7 @@ static bool buildTest() {
         bot.inputs[release].frame = static_cast<unsigned int>(up);
     }
     press.frame = static_cast<unsigned int>(frame);
-    fw.target = press.frame + 240; // harus selamat 1 detik sesudahnya
+    fw.target = passTarget(press.frame);
     std::stable_sort(bot.inputs.begin(), bot.inputs.end(),
         [](MacroInput const& a, MacroInput const& b) { return a.frame < b.frame; });
     return true;
@@ -283,6 +301,8 @@ static void beginClick() {
     fw.offset = -1;
     fw.early = fw.late = 0;
     fw.fromStart = false;
+    fw.steer = false;
+    fw.sampled = false;
     fw.stage = Measure::Prepare;
     buildTest();
     fw.restart = true;
@@ -1095,6 +1115,7 @@ class $modify(MyPlayLayer, PlayLayer) {
         CCLabelBMFont* windowText = nullptr; // penghitung frame window
         CCLabelBMFont* rows[11] = {};        // satu baris per frame window
         Ref<CCNode> marks;                   // lingkaran di tempat klik
+        bool hidLevel = false;               // level disembunyikan saat mengukur
         Ref<CheckpointObject> anchor;        // titik ulang pengukuran
         unsigned int anchorFrame = 0;
     };
@@ -1157,9 +1178,9 @@ class $modify(MyPlayLayer, PlayLayer) {
                 else this->macroDied();
                 return;
             }
-            // simpan titik ulang sekitar 48 tick sebelum klik
-            if (frame + 48 < pressFrame() && !finished) return;
-            bool recent = this->anchorFits() && fields->anchorFrame + 48 >= pressFrame();
+            // simpan titik ulang 24-96 tick sebelum klik
+            if (frame + 96 < pressFrame() && !finished) return;
+            bool recent = this->anchorFits() && fields->anchorFrame + 96 >= pressFrame();
             if (!recent && frame + 24 <= pressFrame() && frame > 30) {
                 if (auto checkpoint = this->createStepCheckpoint()) {
                     fields->anchor = checkpoint;
@@ -1174,7 +1195,17 @@ class $modify(MyPlayLayer, PlayLayer) {
             return;
         }
 
-        bool passed = !fw.died && (frame >= fw.target || finished);
+        // catat mode pemain saat klik (dipakai untuk aturan lolos)
+        if (fw.stage == Measure::Verify && (!fw.sampled || frame <= pressFrame())) {
+            auto player = fw.original[fw.presses[fw.click]].player1 ? m_player1 : m_player2;
+            if (player) {
+                fw.steer = player->m_isShip || player->m_isDart || player->m_isSwing;
+                fw.sampled = true;
+            }
+        }
+
+        // mati sesudah target tetap lolos (10x: banyak tick per gambar)
+        bool passed = fw.died ? fw.diedAt >= fw.target : (frame >= fw.target || finished);
         if (!passed && !fw.died) return;
 
         if (fw.stage == Measure::Verify) {
@@ -1462,6 +1493,20 @@ class $modify(MyPlayLayer, PlayLayer) {
 
         this->updateWindowText();
         this->updateMeasure();
+        this->updateLevelVisible();
+    }
+
+    // level tidak digambar saat mengukur supaya lebih cepat
+    void updateLevelVisible() {
+        if (!m_objectLayer) return;
+        if (fw.active) {
+            m_objectLayer->setVisible(false);
+            m_fields->hidLevel = true;
+        }
+        else if (m_fields->hidLevel) {
+            m_objectLayer->setVisible(true);
+            m_fields->hidLevel = false;
+        }
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
@@ -1475,6 +1520,7 @@ class $modify(MyPlayLayer, PlayLayer) {
 
         // saat mengukur, level diulang oleh pengukur, bukan respawn otomatis
         if (fw.active) {
+            if (!fw.died) fw.diedAt = m_gameState.m_currentProgress;
             fw.died = true;
             this->stopActionByTag(16);
             return;
@@ -1896,7 +1942,7 @@ class $modify(CCScheduler) {
         float speed = 1.f;
         if ((playing || testing) && bot.speedOn) speed = bot.speed / 10.f;
         if (!play) stopMeasure(); // keluar dari level = batal
-        if (fw.active && playing) speed = 5.f; // pengukuran dipercepat
+        if (fw.active && playing) speed = 10.f; // pengukuran dipercepat
 
         // musik ikut dipercepat / diperlambat
         static float pitch = 1.f;
