@@ -124,6 +124,10 @@ static struct Measure {
     // mode pemain saat tiap input diputar: -1 belum diketahui,
     // 1 = ship/wave/swing, 2 = robot, 0 = lainnya
     std::vector<int> modes;
+    // berapa angka m_currentProgress naik tiap 1 tick fisika (1 atau 2),
+    // diperiksa otomatis saat macro diputar
+    unsigned int step = 2;
+    int singles = 0, doubles = 0; // berapa kali terlihat naik 1 atau 2
     std::vector<std::pair<unsigned int, int>> data; // frame klik, window
 } fw;
 
@@ -153,6 +157,11 @@ static std::string frameName(int slot) {
 static int slotOf(int ticks) {
     if (ticks <= 0 || ticks > MAX_TICKS) return -1;
     return ticks / WINDOW_TICKS; // 9 tick = 2,25 frame, masuk baris 2
+}
+
+// ubah tick fisika (1/240 detik) ke satuan frame game
+static unsigned int tu(unsigned int ticks) {
+    return ticks * fw.step;
 }
 
 static void stopMeasure() {
@@ -205,7 +214,7 @@ static void notify(std::string const& message) {
 }
 
 static std::string windowKey() {
-    return "windowall-" + bot.name; // hasil lama tidak dipakai
+    return "windowstep-" + bot.name; // hasil lama tidak dipakai
 }
 
 // hasil hanya dipakai kalau masih cocok dengan macro yang sedang dimuat
@@ -248,11 +257,11 @@ static size_t nextPressIndex(size_t p) {
 // aturan lolos. Di ship, wave, swing: selamat sampai klik berikutnya.
 // Mode lain: harus selamat juga sesudah klik berikutnya (paling lama 0,5 detik)
 static unsigned int passTarget(unsigned int press, unsigned int next, unsigned int after) {
-    if (!next) return press + 240;               // klik terakhir
-    if (next > press + 480) return press + 480;  // maksimal 2 detik
-    if (fw.steer) return std::max(next, press + 12);
-    unsigned int target = next + 120;
-    if (after) target = std::clamp(after, next + 24, next + 120);
+    if (!next) return press + tu(240);           // klik terakhir
+    if (next > press + tu(480)) return press + tu(480); // maksimal 2 detik
+    if (fw.steer) return std::max(next, press + tu(12));
+    unsigned int target = next + tu(120);
+    if (after) target = std::clamp(after, next + tu(24), next + tu(120));
     return target;
 }
 
@@ -318,7 +327,7 @@ static bool buildTest() {
     size_t afterIndex = hasNext ? nextPressIndex(nextIndex) : fw.original.size();
     unsigned int after = afterIndex < fw.original.size() ? fw.original[afterIndex].frame : 0;
     if (fw.stage != Measure::Test) { // macro asli, tanpa geseran
-        fw.target = pressFrame() + 240;
+        fw.target = pressFrame() + tu(240);
         if (hasNext) {
             fw.target = std::max(fw.target,
                 passTarget(pressFrame(), fw.original[nextIndex].frame, after));
@@ -326,10 +335,11 @@ static bool buildTest() {
         return true;
     }
     // tahap 2: klik berikutnya digeser dulu, baru input yang diukur
-    if (fw.fix > 0 && (!hasNext || !shiftPress(nextIndex, FIX_SHIFTS[fw.fix - 1]))) {
+    if (fw.fix > 0 && (!hasNext || !shiftPress(nextIndex, FIX_SHIFTS[fw.fix - 1] * static_cast<int>(fw.step)))) {
         return false;
     }
-    bool moved = fw.original[p].down ? shiftPress(p, fw.offset) : shiftRelease(p, fw.offset);
+    long long shift = static_cast<long long>(fw.offset) * fw.step;
+    bool moved = fw.original[p].down ? shiftPress(p, shift) : shiftRelease(p, shift);
     if (!moved) return false;
     fw.nextAt = hasNext ? bot.inputs[nextIndex].frame : 0;
     fw.target = passTarget(bot.inputs[p].frame, fw.nextAt, after);
@@ -342,7 +352,7 @@ static void finishMeasure() {
     saveWindows();
     stopMeasure();
     loadWindows();
-    notify("Pengukuran selesai. Tekan Restart");
+    notify(fmt::format("Selesai (1 tick = {} angka). Tekan Restart", fw.step));
 }
 
 // mulai mengukur klik berikutnya
@@ -922,6 +932,8 @@ protected:
         }
         if (!hasPress) return notify("Macro tidak punya klik");
         fw.modes.assign(fw.original.size(), -1);
+        fw.step = 2;
+        fw.singles = fw.doubles = 0;
         fw.result.assign(fw.presses.size(), 0);
 
         this->setMode(BotMode::Replay);
@@ -1205,7 +1217,7 @@ class $modify(MyPlayLayer, PlayLayer) {
     // titik ulang harus lebih awal dari geseran klik paling cepat
     bool anchorFits() {
         auto fields = m_fields.self();
-        return fields->anchor && fields->anchorFrame + 44 <= pressFrame();
+        return fields->anchor && fields->anchorFrame + tu(44) <= pressFrame();
     }
 
     void gotoStage(Measure::Stage stage) {
@@ -1245,9 +1257,9 @@ class $modify(MyPlayLayer, PlayLayer) {
                 return;
             }
             // simpan titik ulang 44-120 tick sebelum klik
-            if (frame + 120 < pressFrame() && !finished) return;
-            bool recent = this->anchorFits() && fields->anchorFrame + 120 >= pressFrame();
-            if (!recent && frame + 44 <= pressFrame() && frame > 30) {
+            if (frame + tu(120) < pressFrame() && !finished) return;
+            bool recent = this->anchorFits() && fields->anchorFrame + tu(120) >= pressFrame();
+            if (!recent && frame + tu(44) <= pressFrame() && frame > tu(30)) {
                 if (auto checkpoint = this->createStepCheckpoint()) {
                     fields->anchor = checkpoint;
                     fields->anchorFrame = frame;
@@ -1928,6 +1940,14 @@ class $modify(GJBaseGameLayer) {
 
         bot.tick = botFrame(this);
         bot.tickX = playerX(this);
+        // lihat kenaikan angka antar tick; kalau sering naik 1, berarti 1 tick = 1
+        if (fw.active && fw.step == 2) {
+            static unsigned int last = 0;
+            if (bot.tick == last + 2) fw.doubles++;
+            else if (bot.tick == last + 1) fw.singles++;
+            if (fw.singles >= 10 && fw.singles > fw.doubles) fw.step = 1;
+            last = bot.tick;
+        }
         if (bot.mode == BotMode::Replay) {
             if (auto play = PlayLayer::get()) static_cast<MyPlayLayer*>(play)->markBotUsed();
             auto const& inputs = bot.inputs;
