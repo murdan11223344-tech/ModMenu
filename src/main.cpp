@@ -113,7 +113,10 @@ static struct Measure {
     bool fromStart = false; // titik ulang tidak akurat: ulang dari awal
     std::vector<MacroInput> original;
     std::vector<size_t> presses;  // posisi tiap klik di dalam macro
-    std::vector<int> result;      // window tiap klik (11 = lebih dari 10)
+    // window tiap klik: 1-10, 11 = lebih dari 10 (tidak ditampilkan),
+    // negatif = 0 frame (angkanya = lebar dalam tick 1/240 detik)
+    std::vector<int> result;
+    bool fine = false;            // sedang cek ulang per tick (0 frame?)
     size_t click = 0;
     int offset = 0, early = 0, late = 0; // dalam frame 60 FPS
     int fix = 0;                  // tahap 2: 0 = klik berikutnya tidak digeser
@@ -125,17 +128,17 @@ static struct Measure {
     std::vector<std::pair<unsigned int, int>> data; // frame klik, window
 } fw;
 
-// warna tiap frame window (1-10, 11 = lebih dari 10)
+// warna tiap frame window (0-10)
 static int defaultColor(int slot) {
     static int const colors[11] = {
         0xFF698C, 0xFF503C, 0xFFA532, 0xFFF064, 0x6EE66E, 0x6EF0FF,
         0x6EB9FF, 0x6EB9FF, 0x7882FF, 0x7882FF, 0xB97DFF
     };
-    return colors[std::clamp(slot, 1, 11) - 1];
+    return colors[std::clamp(slot, 0, 10)];
 }
 
 static std::string colorKey(int slot) {
-    return fmt::format("color-{}", slot);
+    return fmt::format("color2-{}", slot);
 }
 
 static ccColor3B frameColor(int slot) {
@@ -144,15 +147,21 @@ static ccColor3B frameColor(int slot) {
 }
 
 static std::string frameName(int slot) {
-    return slot == 11 ? std::string(">10") : fmt::format("{}", slot);
+    return fmt::format("{}", slot);
 }
 
-// window milik klik pada frame ini, 0 = belum diukur
-static int windowAt(unsigned int frame) {
+// baris untuk sebuah window: 0-10, -1 = lebih dari 10 (dilewati)
+static int slotOf(int window) {
+    if (window > 10) return -1;
+    return window <= 0 ? 0 : window;
+}
+
+// baris milik klik pada frame ini, -1 = belum diukur atau lebih dari 10
+static int slotAt(unsigned int frame) {
     for (auto const& [press, window] : fw.data) {
-        if (press == frame) return std::clamp(window, 1, 11);
+        if (press == frame) return slotOf(window);
     }
-    return 0;
+    return -1;
 }
 
 static void stopMeasure() {
@@ -302,7 +311,8 @@ static bool buildTest() {
     if (fw.fix > 0 && !shiftPress(nextIndex, FIX_SHIFTS[fw.fix - 1])) return false;
 
     size_t p = fw.presses[fw.click];
-    if (!shiftPress(p, static_cast<long long>(fw.offset) * WINDOW_TICKS)) return false;
+    int unit = fw.fine ? 1 : WINDOW_TICKS;
+    if (!shiftPress(p, static_cast<long long>(fw.offset) * unit)) return false;
     fw.nextAt = hasNext ? bot.inputs[nextIndex].frame : 0;
     fw.target = passTarget(bot.inputs[p].frame, fw.nextAt);
     std::stable_sort(bot.inputs.begin(), bot.inputs.end(),
@@ -325,16 +335,27 @@ static void beginClick() {
     fw.steer = false;
     fw.sampled = false;
     fw.fix = 0;
+    fw.fine = false;
     fw.stage = Measure::Prepare;
     buildTest();
     fw.restart = true;
 }
 
+// simpan hasil klik ini lalu pindah ke klik berikutnya
+static void nextClick(int result) {
+    fw.result[fw.click] = result;
+    fw.click++;
+    if (fw.click >= fw.presses.size()) return finishMeasure();
+    beginClick();
+}
+
 // lanjut ke percobaan berikutnya setelah tahu selamat atau mati
 static void nextTest(bool passed) {
+    // batas geseran: 10 frame, atau 3 tick saat cek 0 frame
+    int limit = fw.fine ? 3 : 10;
     if (fw.offset < 0) { // menguji lebih cepat
         if (passed) fw.early++;
-        if (passed && fw.early < 10) fw.offset--;
+        if (passed && fw.early < limit) fw.offset--;
         else fw.offset = 1;
     }
     else { // menguji lebih lambat
@@ -342,11 +363,16 @@ static void nextTest(bool passed) {
             fw.late++;
             fw.offset++;
         }
-        if (!passed || fw.early + fw.late >= 10) {
-            fw.result[fw.click] = std::min(1 + fw.early + fw.late, 11);
-            fw.click++;
-            if (fw.click >= fw.presses.size()) return finishMeasure();
-            return beginClick();
+        int done = fw.fine ? fw.late : fw.early + fw.late;
+        if (!passed || done >= limit) {
+            int width = 1 + fw.early + fw.late;
+            // kurang dari 1 frame 60 FPS (4 tick) = 0 frame
+            if (fw.fine) return nextClick(width < WINDOW_TICKS ? -width : 1);
+            if (width > 1) return nextClick(std::min(width, 11));
+            // terbaca 1 frame: cek ulang lebih teliti
+            fw.fine = true;
+            fw.early = fw.late = 0;
+            fw.offset = -1;
         }
     }
     if (!buildTest()) return nextTest(false);
@@ -614,7 +640,7 @@ protected:
 
     void refresh() {
         for (int i = 0; i < 11; i++) {
-            auto color = frameColor(i + 1);
+            auto color = frameColor(i);
             m_boxes[i]->setColor(color);
             m_names[i]->setColor(color);
         }
@@ -639,8 +665,8 @@ protected:
         m_mainLayer->addChild(menu);
 
         for (int i = 0; i < 11; i++) {
-            int slot = i + 1;
-            // kolom kiri: 1-6, kolom kanan: 7 sampai >10
+            int slot = i;
+            // kolom kiri: 0-5, kolom kanan: 6-10
             float x = i < 6 ? 30.f : 180.f;
             float y = 198.f - 28.f * (i % 6);
 
@@ -666,7 +692,7 @@ protected:
         auto reset = ButtonSprite::create("Reset");
         reset->setScale(0.7f);
         auto resetButton = CCMenuItemExt::createSpriteExtra(reset, [this](auto) {
-            for (int slot = 1; slot <= 11; slot++) {
+            for (int slot = 0; slot <= 10; slot++) {
                 Mod::get()->setSavedValue<int>(colorKey(slot), defaultColor(slot));
             }
             this->refresh();
@@ -1299,19 +1325,20 @@ class $modify(MyPlayLayer, PlayLayer) {
             text = fmt::format("Mengukur klik {}/{}", fw.click + 1, fw.presses.size());
         }
         else {
-            int passed[12] = {};
-            int total[12] = {};
+            int passed[11] = {};
+            int total[11] = {};
             for (auto const& [frame, window] : fw.data) {
-                int slot = std::clamp(window, 1, 11);
+                int slot = slotOf(window);
+                if (slot < 0) continue;
                 total[slot]++;
                 if (frame <= m_gameState.m_currentProgress) passed[slot]++;
             }
             text = "Frame Window";
             auto size = CCDirector::get()->getWinSize();
             float y = size.height - 53.f;
-            for (int i = 1; i <= 11; i++) {
+            for (int i = 0; i <= 10; i++) {
                 if (!total[i]) continue;
-                auto& row = fields->rows[i - 1];
+                auto& row = fields->rows[i];
                 if (!row) {
                     row = CCLabelBMFont::create("", "bigFont.fnt");
                     row->setAnchorPoint({0.f, 1.f});
@@ -1327,11 +1354,11 @@ class $modify(MyPlayLayer, PlayLayer) {
             }
 
             // di bawah daftar: ketelitian yang dibutuhkan klik terakhir
-            int last = 0;
+            int last = 11; // 11 = belum ada
             for (auto const& [frame, window] : fw.data) {
-                if (frame <= m_gameState.m_currentProgress) last = std::clamp(window, 1, 11);
+                if (frame <= m_gameState.m_currentProgress && window <= 10) last = window;
             }
-            if (last) {
+            if (last <= 10) {
                 if (!fields->rate) {
                     auto label = CCLabelBMFont::create("", "bigFont.fnt");
                     label->setAnchorPoint({0.f, 1.f});
@@ -1340,10 +1367,9 @@ class $modify(MyPlayLayer, PlayLayer) {
                     m_uiLayer->addChild(label, 100);
                     fields->rate = label;
                 }
-                // 1 frame = 1/60 detik; Hz = kebalikan lama window
-                auto line = last == 11
-                    ? std::string(">166.67ms\n<6Hz")
-                    : fmt::format("{:.2f}ms\n{:.0f}Hz", last * 1000.0 / 60.0, 60.0 / last);
+                // lama window: frame 1/60 detik, atau tick 1/240 untuk 0 frame
+                double seconds = last > 0 ? last / 60.0 : std::max(-last, 1) / 240.0;
+                auto line = fmt::format("{:.2f}ms\n{:.0f}Hz", seconds * 1000.0, 1.0 / seconds);
                 fields->rate->setString(line.c_str());
                 fields->rate->setPosition({8.f, y - 2.f});
                 fields->rate->setVisible(true);
@@ -1363,8 +1389,8 @@ class $modify(MyPlayLayer, PlayLayer) {
         if (fw.active || fw.data.empty()) return;
         if (!Mod::get()->getSavedValue<bool>("window-show", true)) return;
         auto player = player1 ? m_player1 : m_player2;
-        int window = windowAt(frame);
-        if (!player || !window || !m_objectLayer) return;
+        int slot = slotAt(frame);
+        if (!player || slot < 0 || !m_objectLayer) return;
 
         auto fields = m_fields.self();
         if (!fields->marks) {
@@ -1373,7 +1399,7 @@ class $modify(MyPlayLayer, PlayLayer) {
             fields->marks = node;
         }
 
-        auto color = frameColor(window);
+        auto color = frameColor(slot);
         auto position = player->m_position;
 
         // cincin digambar dari 24 garis pendek
@@ -1392,7 +1418,7 @@ class $modify(MyPlayLayer, PlayLayer) {
         ring->setPosition(position);
         fields->marks->addChild(ring);
 
-        auto number = CCLabelBMFont::create(frameName(window).c_str(), "bigFont.fnt");
+        auto number = CCLabelBMFont::create(frameName(slot).c_str(), "bigFont.fnt");
         number->setAnchorPoint({1.f, 0.5f});
         number->setScale(0.45f);
         number->setColor(color);
