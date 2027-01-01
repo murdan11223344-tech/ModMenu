@@ -1137,6 +1137,7 @@ class $modify(MyPlayLayer, PlayLayer) {
         std::unordered_map<CCMotionStreak*, float> fades; // kecepatan pudar asli
         CCLabelBMFont* windowText = nullptr; // penghitung frame window
         CCLabelBMFont* rows[11] = {};        // satu baris per frame window
+        CCLabelBMFont* rate = nullptr;       // ms dan Hz klik terakhir
         Ref<CCNode> marks;                   // lingkaran di tempat klik
         bool hidLevel = false;               // level disembunyikan saat mengukur
         Ref<CheckpointObject> anchor;        // titik ulang pengukuran
@@ -1276,6 +1277,7 @@ class $modify(MyPlayLayer, PlayLayer) {
         for (auto row : fields->rows) {
             if (row) row->setVisible(false);
         }
+        if (fields->rate) fields->rate->setVisible(false);
         if (fields->marks) fields->marks->setVisible(show && !fw.active);
         if (!show) {
             if (fields->windowText) fields->windowText->setVisible(false);
@@ -1322,6 +1324,29 @@ class $modify(MyPlayLayer, PlayLayer) {
                 row->setPosition({8.f, y});
                 row->setVisible(true);
                 y -= 12.f;
+            }
+
+            // di bawah daftar: ketelitian yang dibutuhkan klik terakhir
+            int last = 0;
+            for (auto const& [frame, window] : fw.data) {
+                if (frame <= m_gameState.m_currentProgress) last = std::clamp(window, 1, 11);
+            }
+            if (last) {
+                if (!fields->rate) {
+                    auto label = CCLabelBMFont::create("", "bigFont.fnt");
+                    label->setAnchorPoint({0.f, 1.f});
+                    label->setScale(0.35f);
+                    label->setColor(ccc3(220, 220, 220));
+                    m_uiLayer->addChild(label, 100);
+                    fields->rate = label;
+                }
+                // 1 frame = 1/60 detik; Hz = kebalikan lama window
+                auto line = last == 11
+                    ? std::string(">166.67ms\n<6Hz")
+                    : fmt::format("{:.2f}ms\n{:.0f}Hz", last * 1000.0 / 60.0, 60.0 / last);
+                fields->rate->setString(line.c_str());
+                fields->rate->setPosition({8.f, y - 2.f});
+                fields->rate->setVisible(true);
             }
         }
         fields->windowText->setVisible(true);
@@ -2008,6 +2033,17 @@ class $modify(CCScheduler) {
                 music->setPitch(speed);
             }
             pitch = speed;
+        }
+
+        // saat mengukur semua suara game dimatikan, lalu dikembalikan
+        static bool muted = false;
+        if (fw.active != muted) {
+            auto system = FMODAudioEngine::get()->m_system;
+            FMOD::ChannelGroup* master = nullptr;
+            if (system && system->getMasterChannelGroup(&master) == FMOD_OK && master) {
+                master->setMute(fw.active);
+                muted = fw.active;
+            }
         }
 
         // safe mode: rekor tidak disimpan
