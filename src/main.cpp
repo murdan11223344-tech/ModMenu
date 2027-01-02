@@ -33,6 +33,7 @@
 #include <Geode/ui/ColorPickPopup.hpp>
 #include <Geode/ui/Notification.hpp>
 #include <Geode/utils/file.hpp>
+#include <Geode/utils/async.hpp>
 #include <sstream>
 #include <algorithm>
 #include <cmath>
@@ -601,6 +602,80 @@ static std::vector<BeatenLevel> beatenLevels() {
     return list;
 }
 
+// ===================== BACKUP =====================
+// isi file: total Hz per level, hasil ukur, dan macro (teks biasa)
+static std::string makeBackup() {
+    std::ostringstream out;
+    out << "MODMENU-BACKUP 1\n";
+    for (auto const& item : beatenLevels()) {
+        GJGameLevel* level = item.level;
+        out << "HZ " << level->m_levelID.value() << ' ' << item.hz << '\n';
+    }
+
+    auto files = utils::file::readDirectory(macroFolder());
+    if (!files) return out.str(); // belum ada macro
+    for (auto const& path : files.unwrap()) {
+        if (path.extension().value_or("") != "txt") continue;
+        auto name = std::string(path.stem().value_or(""));
+        auto text = utils::file::readString(macroFolder() + "/" + name + ".txt");
+        if (!text) continue;
+
+        std::vector<std::string> lines;
+        std::istringstream in(text.unwrap());
+        std::string line;
+        while (std::getline(in, line)) lines.push_back(line);
+        out << "MACRO " << lines.size() << ' ' << name << '\n';
+        for (auto const& each : lines) out << each << '\n';
+
+        auto result = Mod::get()->getSavedValue<std::vector<int>>("window4-" + name, {});
+        if (!result.empty()) {
+            out << "WIN " << name << '\n';
+            for (int value : result) out << value << ' ';
+            out << '\n';
+        }
+    }
+    return out.str();
+}
+
+// false = bukan file backup mod ini
+static bool restoreBackup(std::string const& text) {
+    std::istringstream in(text);
+    std::string line;
+    if (!std::getline(in, line) || line.rfind("MODMENU-BACKUP 1", 0) != 0) return false;
+
+    (void)utils::file::createDirectoryAll(macroFolder());
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::istringstream row(line);
+        std::string type;
+        row >> type;
+        if (type == "HZ") {
+            int id = 0, hz = 0;
+            if (row >> id >> hz) Mod::get()->setSavedValue<int>(fmt::format("hz-{}", id), hz);
+        }
+        else if (type == "MACRO") {
+            size_t count = 0;
+            std::string name;
+            if (!(row >> count) || !std::getline(row >> std::ws, name)) continue;
+            std::string body, each;
+            for (size_t i = 0; i < count && std::getline(in, each); i++) body += each + '\n';
+            if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos) continue;
+            (void)utils::file::writeString(macroFolder() + "/" + name + ".txt", body);
+        }
+        else if (type == "WIN") {
+            std::string name, values;
+            if (!std::getline(row >> std::ws, name) || !std::getline(in, values)) continue;
+            std::istringstream numbers(values);
+            std::vector<int> flat;
+            int value = 0;
+            while (numbers >> value) flat.push_back(value);
+            Mod::get()->setSavedValue("window4-" + name, flat);
+        }
+    }
+    (void)Mod::get()->saveData();
+    return true;
+}
+
 static char const* difficultyFrame(GJGameLevel* level) {
     switch (ratingRank(level)) {
         case 0: return "difficulty_00_btn_001.png";
@@ -632,6 +707,7 @@ protected:
     std::vector<BeatenLevel> m_list;
     geode::ScrollLayer* m_scroll = nullptr;
     CCLabelBMFont* m_counter = nullptr;
+    CCLabelBMFont* m_empty = nullptr;
     CCMenuItem* m_prev = nullptr;
     CCMenuItem* m_next = nullptr;
     CCPoint m_listPos;
@@ -740,6 +816,7 @@ protected:
         // jumlah level yang sudah ditamatkan
         auto counter = fmt::format("Selesai: {}", m_list.size());
         m_counter->setString(counter.c_str());
+        m_empty->setVisible(m_list.empty());
         m_prev->setVisible(m_page > 0);
         m_next->setVisible(m_page < this->pageCount() - 1);
     }
@@ -758,6 +835,42 @@ protected:
 
     void goBack() {
         CCDirector::get()->popSceneWithTransition(0.5f, PopTransition::kPopTransitionFade);
+    }
+
+    // pilih tempat menyimpan lewat pemilih file HP
+    void backup() {
+        utils::file::FilePickOptions options;
+        options.defaultPath = asp::fs::Path("modmenu-backup.txt");
+        geode::async::spawn(
+            utils::file::pick(utils::file::PickMode::SaveFile, std::move(options)),
+            [](utils::file::PickResult result) {
+                if (!result) return notify("Gagal membuka pemilih file");
+                auto path = result.unwrap();
+                if (!path) return; // dibatalkan
+                if (!utils::file::writeString(*path, makeBackup())) {
+                    return notify("Gagal menyimpan backup");
+                }
+                notify("Backup tersimpan");
+            }
+        );
+    }
+
+    void restore() {
+        geode::Ref<MyListLayer> self = this;
+        geode::async::spawn(
+            utils::file::pick(utils::file::PickMode::OpenFile, utils::file::FilePickOptions()),
+            [self](utils::file::PickResult result) {
+                if (!result) return notify("Gagal membuka pemilih file");
+                auto path = result.unwrap();
+                if (!path) return; // dibatalkan
+                auto text = utils::file::readString(*path);
+                if (!text) return notify("Gagal membaca file");
+                if (!restoreBackup(text.unwrap())) return notify("Itu bukan file backup mod ini");
+                self->m_list = beatenLevels();
+                self->showPage(0);
+                notify("Data dipulihkan");
+            }
+        );
     }
 
     bool insideList(CCPoint const& point) {
@@ -812,10 +925,10 @@ protected:
         m_scroll->setPosition({WIDTH / 2.f, HEIGHT / 2.f});
         listLayer->addChild(m_scroll);
 
-        if (m_list.empty()) {
-            this->addText(listLayer, "Belum ada level yang diukur", "bigFont.fnt",
-                WIDTH / 2.f, HEIGHT / 2.f, 0.5f, 320.f, 0.5f);
-        }
+        m_empty = CCLabelBMFont::create("Belum ada level yang diukur", "bigFont.fnt");
+        m_empty->limitLabelWidth(320.f, 0.5f, 0.1f);
+        m_empty->setPosition({WIDTH / 2.f, HEIGHT / 2.f});
+        listLayer->addChild(m_empty, 5);
 
         m_counter = CCLabelBMFont::create("0", "goldFont.fnt");
         m_counter->setAnchorPoint({1.f, 0.5f});
@@ -840,6 +953,17 @@ protected:
             [this] { this->showPage(m_page - 1); });
         m_next = arrow("GJ_arrow_03_001.png", true, {size.width - 24.f, size.height / 2.f},
             [this] { this->showPage(m_page + 1); });
+
+        // tombol Backup dan Pulihkan di kiri bawah
+        auto textButton = [menu](char const* label, float x, std::function<void()> action) {
+            auto sprite = ButtonSprite::create(label);
+            sprite->setScale(0.55f);
+            auto button = CCMenuItemExt::createSpriteExtra(sprite, [action](auto) { action(); });
+            button->setPosition({x, 22.f});
+            menu->addChild(button);
+        };
+        textButton("Backup", 40.f, [this] { this->backup(); });
+        textButton("Pulihkan", 112.f, [this] { this->restore(); });
 
         this->showPage(0);
         this->setTouchEnabled(true);
