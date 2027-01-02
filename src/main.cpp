@@ -109,6 +109,7 @@ static struct Measure {
     // tahap: siapkan titik ulang, cek macro dari titik itu, uji geseran
     enum Stage { Prepare, Verify, Test } stage = Prepare;
     bool fresh = false;    // pengukuran baru: buang titik ulang lama
+    bool done = false;     // selesai: restart level dan buka mod menu
     bool fromStart = false; // titik ulang tidak akurat: ulang dari awal
     std::vector<MacroInput> original;
     std::vector<size_t> presses;  // posisi tiap input (tekan dan lepas) yang diukur
@@ -352,7 +353,8 @@ static void finishMeasure() {
     saveWindows();
     stopMeasure();
     loadWindows();
-    notify(fmt::format("Selesai (1 tick = {} angka). Tekan Restart", fw.step));
+    fw.done = true;
+    notify(fmt::format("Selesai (1 tick = {} angka)", fw.step));
 }
 
 // mulai mengukur klik berikutnya
@@ -885,12 +887,16 @@ protected:
         page->addChild(m_list);
     }
 
+    static void resumeGame() {
+        auto scene = CCDirector::get()->getRunningScene();
+        if (auto pause = scene->getChildByType<PauseLayer>(0)) pause->onResume(nullptr);
+    }
+
     // Record di level biasa: tutup menu, masuk Practice Mode, mulai dari awal
     static void startPracticeRecord() {
         auto play = PlayLayer::get();
         if (!play) return;
-        auto scene = CCDirector::get()->getRunningScene();
-        if (auto pause = scene->getChildByType<PauseLayer>(0)) pause->onResume(nullptr);
+        resumeGame();
         play->togglePracticeMode(true);
         play->resetLevelFromStart();
         notify("Merekam di Practice Mode");
@@ -947,16 +953,21 @@ protected:
         fw.singles = fw.doubles = 0;
         fw.result.assign(fw.presses.size(), 0);
 
-        this->setMode(BotMode::Replay);
+        this->setMode(BotMode::Replay, false);
         m_recordToggle->toggle(false);
         m_replayToggle->toggle(true);
         bot.stepper = false;
         fw.active = true;
         fw.fresh = true;
         fw.died = false;
+        fw.done = false;
         fw.click = 0;
         beginClick(); // langsung ukur klik pertama
-        notify("Tutup menu lalu Resume. Tunggu sampai selesai");
+        // tutup menu dan lanjutkan game sendiri
+        geode::queueInMainThread([menu = Ref<ModMenu>(this)] {
+            menu->onClose(nullptr);
+            ModMenu::resumeGame();
+        });
     }
 
     void buildWindowPage() {
@@ -1139,6 +1150,18 @@ protected:
     }
 
 public:
+    // selesai mengukur: ulang level, jeda, lalu tampilkan mod menu
+    static void showResult() {
+        auto play = PlayLayer::get();
+        if (!play) return;
+        play->resetLevel();
+        play->pauseGame(false);
+        if (auto menu = ModMenu::create()) {
+            menu->show();
+            menu->showPage(2); // halaman Window
+        }
+    }
+
     static ModMenu* create() {
         auto ret = new ModMenu;
         if (ret->init()) {
@@ -1207,7 +1230,8 @@ class $modify(MyPlayLayer, PlayLayer) {
         std::vector<std::pair<unsigned int, Ref<CheckpointObject>>> history;
 
         std::unordered_map<CCMotionStreak*, float> fades; // kecepatan pudar asli
-        CCLabelBMFont* windowText = nullptr; // penghitung frame window
+        CCLayerColor* black = nullptr;       // layar hitam saat mengukur
+        CCLabelBMFont* progress = nullptr;   // "Mengukur input" di tengah
         CCLabelBMFont* rows[11] = {};        // satu baris per frame window
         CCLabelBMFont* rate = nullptr;       // ms dan Hz klik terakhir
         Ref<CCNode> marks;                   // lingkaran di tempat klik
@@ -1341,33 +1365,16 @@ class $modify(MyPlayLayer, PlayLayer) {
 
     void updateWindowText() {
         auto fields = m_fields.self();
-        bool show = fw.active || (bot.mode == BotMode::Replay && !fw.data.empty() &&
-            Mod::get()->getSavedValue<bool>("window-show", true));
+        bool show = !fw.active && bot.mode == BotMode::Replay && !fw.data.empty() &&
+            Mod::get()->getSavedValue<bool>("window-show", true);
         for (auto row : fields->rows) {
             if (row) row->setVisible(false);
         }
         if (fields->rate) fields->rate->setVisible(false);
-        if (fields->marks) fields->marks->setVisible(show && !fw.active);
-        if (!show) {
-            if (fields->windowText) fields->windowText->setVisible(false);
-            return;
-        }
-        if (!fields->windowText) {
-            if (!m_uiLayer) return;
-            auto size = CCDirector::get()->getWinSize();
-            auto label = CCLabelBMFont::create("", "bigFont.fnt");
-            label->setAnchorPoint({0.f, 1.f});
-            label->setScale(0.35f);
-            label->setPosition({8.f, size.height - 40.f});
-            m_uiLayer->addChild(label, 100);
-            fields->windowText = label;
-        }
+        if (fields->marks) fields->marks->setVisible(show);
+        if (!show || !m_uiLayer) return;
 
-        std::string text;
-        if (fw.active) {
-            text = fmt::format("Mengukur input {}/{}", fw.click + 1, fw.presses.size());
-        }
-        else {
+        {
             int passed[11] = {};
             int total[11] = {};
             for (auto const& [frame, window] : fw.data) {
@@ -1422,9 +1429,29 @@ class $modify(MyPlayLayer, PlayLayer) {
                 fields->rate->setVisible(true);
             }
         }
-        // judul dihapus: teks ini hanya untuk "Mengukur input"
-        fields->windowText->setVisible(fw.active);
-        fields->windowText->setString(text.c_str());
+    }
+
+    // saat mengukur seluruh layar hitam, hanya ada tulisan di tengah
+    void updateBlackScreen() {
+        auto fields = m_fields.self();
+        if (!fw.active) {
+            if (fields->black) fields->black->setVisible(false);
+            return;
+        }
+        if (!fields->black) {
+            auto size = CCDirector::get()->getWinSize();
+            auto black = CCLayerColor::create({0, 0, 0, 255}, size.width, size.height);
+            this->addChild(black, 10000);
+            auto label = CCLabelBMFont::create("", "bigFont.fnt");
+            label->setPosition({size.width / 2.f, size.height / 2.f});
+            black->addChild(label);
+            fields->black = black;
+            fields->progress = label;
+        }
+        fields->black->setVisible(true);
+        auto text = fmt::format("Mengukur input {}/{}", fw.click + 1, fw.presses.size());
+        fields->progress->setString(text.c_str());
+        fields->progress->setScale(0.6f);
     }
 
     void clearMarks() {
@@ -1631,6 +1658,12 @@ class $modify(MyPlayLayer, PlayLayer) {
         this->updateWindowText();
         this->updateMeasure();
         this->updateLevelVisible();
+        this->updateBlackScreen();
+
+        if (fw.done) {
+            fw.done = false;
+            geode::queueInMainThread([] { ModMenu::showResult(); });
+        }
     }
 
     // level tidak digambar saat mengukur supaya lebih cepat
@@ -2093,7 +2126,7 @@ class $modify(CCScheduler) {
         float speed = 1.f;
         if ((playing || testing) && bot.speedOn) speed = bot.speed / 10.f;
         if (!play) stopMeasure(); // keluar dari level = batal
-        if (fw.active && playing) speed = 10.f; // pengukuran dipercepat
+        if (fw.active && playing) speed = 30.f; // pengukuran dipercepat
 
         // musik ikut dipercepat / diperlambat
         static float pitch = 1.f;
