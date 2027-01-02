@@ -739,9 +739,8 @@ protected:
         }
         m_scroll->scrollToTop();
 
-        int total = static_cast<int>(m_list.size());
-        auto counter = total ? fmt::format("{} to {} of {}", first + 1, first + count, total)
-            : std::string("0 level");
+        // jumlah level yang sudah ditamatkan
+        auto counter = fmt::format("Selesai: {}", m_list.size());
         m_counter->setString(counter.c_str());
         m_prev->setVisible(m_page > 0);
         m_next->setVisible(m_page < this->pageCount() - 1);
