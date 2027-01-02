@@ -96,8 +96,8 @@ static struct Bot {
 
 // ===================== FRAME WINDOW =====================
 // window = berapa lama sebuah klik boleh dilakukan tanpa mati, diukur per tick
-// fisika game 240 tick per detik; 1 frame 60 FPS = 4 tick
-static constexpr int WINDOW_TICKS = 4;
+// fisika game 240 tick per detik; 1 frame 30 FPS = 8 tick
+static constexpr int WINDOW_TICKS = 8;
 static constexpr int MAX_TICKS = 10 * WINDOW_TICKS; // lebih dari 10 frame dilewati
 // tahap 2: geseran klik berikutnya yang dicoba (tick)
 static constexpr int FIX_SHIFTS[] = { -2, 2, -4, 4, -6, 6, -8, 8 };
@@ -156,7 +156,7 @@ static std::string frameName(int slot) {
 // baris untuk sebuah window: 0-10 frame, -1 = lebih dari 10 (dilewati)
 static int slotOf(int ticks) {
     if (ticks <= 0 || ticks > MAX_TICKS) return -1;
-    return ticks / WINDOW_TICKS; // 9 tick = 2,25 frame, masuk baris 2
+    return ticks / WINDOW_TICKS; // 17 tick = 2,125 frame, masuk baris 2
 }
 
 // ubah tick fisika (1/240 detik) ke satuan frame game
@@ -214,7 +214,7 @@ static void notify(std::string const& message) {
 }
 
 static std::string windowKey() {
-    return "windowstep-" + bot.name; // hasil lama tidak dipakai
+    return "window30-" + bot.name; // hasil lama tidak dipakai
 }
 
 // hasil hanya dipakai kalau masih cocok dengan macro yang sedang dimuat
@@ -963,7 +963,7 @@ protected:
         this->startPage(m_windowPage);
         loadWindows();
 
-        this->pageText("Frame Window (60 FPS)", 228.f, 0.55f);
+        this->pageText("Frame Window (30 FPS)", 228.f, 0.55f);
 
         // "Frame" + roda gigi: mengatur warna (tanpa centang)
         auto area = CCNode::create();
@@ -1235,7 +1235,7 @@ class $modify(MyPlayLayer, PlayLayer) {
     // titik ulang harus lebih awal dari geseran klik paling cepat
     bool anchorFits() {
         auto fields = m_fields.self();
-        return fields->anchor && fields->anchorFrame + tu(44) <= pressFrame();
+        return fields->anchor && fields->anchorFrame + tu(MAX_TICKS + 4) <= pressFrame();
     }
 
     void gotoStage(Measure::Stage stage) {
@@ -1274,10 +1274,10 @@ class $modify(MyPlayLayer, PlayLayer) {
                 else this->macroDied();
                 return;
             }
-            // simpan titik ulang 44-120 tick sebelum klik
-            if (frame + tu(120) < pressFrame() && !finished) return;
-            bool recent = this->anchorFits() && fields->anchorFrame + tu(120) >= pressFrame();
-            if (!recent && frame + tu(44) <= pressFrame() && frame > tu(30)) {
+            // simpan titik ulang 84-180 tick sebelum klik
+            if (frame + tu(180) < pressFrame() && !finished) return;
+            bool recent = this->anchorFits() && fields->anchorFrame + tu(180) >= pressFrame();
+            if (!recent && frame + tu(MAX_TICKS + 4) <= pressFrame() && frame > tu(30)) {
                 if (auto checkpoint = this->createStepCheckpoint()) {
                     fields->anchor = checkpoint;
                     fields->anchorFrame = frame;
@@ -1469,7 +1469,7 @@ class $modify(MyPlayLayer, PlayLayer) {
         fields->marks->addChild(ring);
 
         auto number = CCLabelBMFont::create(
-            fmt::format("{}", ticks / 4.0).c_str(), "bigFont.fnt");
+            fmt::format("{}", ticks / static_cast<double>(WINDOW_TICKS)).c_str(), "bigFont.fnt");
         number->setAnchorPoint({1.f, 0.5f});
         number->setScale(0.45f);
         number->setColor(color);
