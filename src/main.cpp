@@ -3,6 +3,14 @@
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/binding/GJGameLevel.hpp>
 #include <Geode/binding/GameLevelManager.hpp>
+#include <Geode/binding/GJListLayer.hpp>
+#include <Geode/binding/LevelInfoLayer.hpp>
+#include <Geode/binding/LevelSelectLayer.hpp>
+#include <Geode/binding/LevelTools.hpp>
+#include <Geode/binding/MusicDownloadManager.hpp>
+#include <Geode/binding/SongInfoObject.hpp>
+#include <Geode/ui/ScrollLayer.hpp>
+#include <Geode/ui/General.hpp>
 #include <Geode/modify/EndLevelLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
@@ -537,14 +545,14 @@ static std::vector<std::string> savedMacros() {
 // ===================== MY LIST =====================
 // level yang sudah tamat (normal 100%), diurutkan dari total Hz terbesar
 struct BeatenLevel {
-    std::string name;
+    Ref<GJGameLevel> level;
     int hz = -1; // -1 = belum diukur
     int rank = 0, attempts = 0, jumps = 0;
 };
 
 // untuk mengurutkan yang belum diukur menurut rating
 static int ratingRank(GJGameLevel* level) {
-    if (!level->m_demon.value()) return level->m_stars.value();
+    if (!level->m_demon.value() && level->m_stars.value() < 10) return level->m_stars.value();
     switch (level->m_demonDifficulty) {
         case 3: return 101; // easy demon
         case 4: return 102; // medium
@@ -563,7 +571,7 @@ static std::vector<BeatenLevel> beatenLevels() {
         if (id <= 0 || std::find(seen.begin(), seen.end(), id) != seen.end()) return;
         seen.push_back(id);
         list.push_back({
-            std::string(level->m_levelName),
+            level,
             Mod::get()->getSavedValue<int>(fmt::format("hz-{}", id), -1),
             ratingRank(level),
             level->m_attempts.value(),
@@ -589,85 +597,270 @@ static std::vector<BeatenLevel> beatenLevels() {
     return list;
 }
 
-class MyListPopup : public geode::Popup {
-protected:
-    static constexpr int PER_PAGE = 5;
-    std::vector<CCNode*> m_pages;
-    int m_current = 0;
-
-    void showPage(int page) {
-        int count = static_cast<int>(m_pages.size());
-        m_current = (page + count) % count;
-        for (int i = 0; i < count; i++) m_pages[i]->setVisible(i == m_current);
+static char const* difficultyFrame(GJGameLevel* level) {
+    switch (ratingRank(level)) {
+        case 0: return "difficulty_00_btn_001.png";
+        case 1: return "difficulty_auto_btn_001.png";
+        case 2: return "difficulty_01_btn_001.png"; // easy
+        case 3: return "difficulty_02_btn_001.png"; // normal
+        case 4:
+        case 5: return "difficulty_03_btn_001.png"; // hard
+        case 6:
+        case 7: return "difficulty_04_btn_001.png"; // harder
+        case 8:
+        case 9: return "difficulty_05_btn_001.png"; // insane
+        case 101: return "difficulty_07_btn2_001.png"; // easy demon
+        case 102: return "difficulty_08_btn2_001.png";
+        case 104: return "difficulty_09_btn2_001.png";
+        case 105: return "difficulty_10_btn2_001.png"; // extreme demon
+        default: return "difficulty_06_btn2_001.png"; // hard demon
     }
+}
+
+// halaman My List: 3 kolom (nomor | level | Hz), tekan baris untuk membuka level
+class MyListLayer : public CCLayer {
+protected:
+    static constexpr int PER_PAGE = 10;
+    static constexpr float WIDTH = 356.f;
+    static constexpr float HEIGHT = 220.f;
+    static constexpr float ROW = 80.f;
+
+    std::vector<BeatenLevel> m_list;
+    geode::ScrollLayer* m_scroll = nullptr;
+    CCLabelBMFont* m_counter = nullptr;
+    CCMenuItem* m_prev = nullptr;
+    CCMenuItem* m_next = nullptr;
+    CCPoint m_listPos;
+    CCPoint m_touchStart;
+    bool m_dragged = false;
+    int m_page = 0;
 
     void addText(CCNode* parent, std::string const& value, char const* font,
-        float x, float y, float anchor, float width, float scale) {
+        float x, float y, float anchor, float width, float scale, ccColor3B color = {255, 255, 255}) {
         auto text = CCLabelBMFont::create(value.c_str(), font);
         text->setAnchorPoint({anchor, 0.5f});
         text->limitLabelWidth(width, scale, 0.1f);
+        text->setColor(color);
         text->setPosition({x, y});
         parent->addChild(text);
     }
 
-    bool init() {
-        if (!Popup::init(380.f, 260.f)) return false;
-        auto list = beatenLevels();
-        auto title = fmt::format("My List ({})", list.size());
-        this->setTitle(title.c_str());
+    void addIcon(CCNode* parent, char const* frame, float x, float y, float scale) {
+        if (auto icon = CCSprite::createWithSpriteFrameName(frame)) {
+            icon->setPosition({x, y});
+            icon->setScale(scale);
+            parent->addChild(icon);
+        }
+    }
 
-        if (list.empty()) {
-            this->addText(m_mainLayer, "Belum ada level yang ditamatkan", "bigFont.fnt",
-                190.f, 130.f, 0.5f, 330.f, 0.5f);
-            return true;
+    CCNode* makeRow(BeatenLevel const& item, int number) {
+        GJGameLevel* level = item.level;
+        auto color = number % 2 ? ccColor4B{161, 88, 44, 255} : ccColor4B{194, 114, 62, 255};
+        auto row = CCLayerColor::create(color, WIDTH, ROW);
+
+        auto line = [row](float x, float y, float width, float height) {
+            auto part = CCLayerColor::create({0, 0, 0, 120}, width, height);
+            part->setPosition({x, y});
+            row->addChild(part);
+        };
+        line(46.f, 0.f, 1.5f, ROW);   // garis kolom 1 | 2
+        line(284.f, 0.f, 1.5f, ROW);  // garis kolom 2 | 3
+        line(0.f, 0.f, WIDTH, 1.f);
+
+        // kolom 1: nomor kesulitan
+        this->addText(row, fmt::format("#{}", number), "bigFont.fnt",
+            23.f, ROW / 2.f, 0.5f, 40.f, 0.55f);
+
+        // kolom 2: info level
+        this->addIcon(row, difficultyFrame(level), 69.f, 49.f, 0.7f);
+        int stars = level->m_stars.value();
+        if (stars > 0) {
+            this->addText(row, fmt::format("{}", stars), "bigFont.fnt",
+                70.f, 18.f, 1.f, 20.f, 0.35f);
+            this->addIcon(row, "GJ_starsIcon_001.png", 78.f, 18.f, 0.6f);
         }
 
-        CCNode* page = nullptr;
-        for (size_t i = 0; i < list.size(); i++) {
-            if (i % PER_PAGE == 0) {
-                page = CCNode::create();
-                m_mainLayer->addChild(page);
-                m_pages.push_back(page);
-            }
-            auto const& level = list[i];
-            float y = 206.f - 37.f * (i % PER_PAGE);
-            this->addText(page, fmt::format("{}. {}", i + 1, level.name), "bigFont.fnt",
-                18.f, y, 0.f, 230.f, 0.5f);
-            this->addText(page, level.hz < 0 ? std::string("belum diukur") : fmt::format("{}Hz", level.hz),
-                "goldFont.fnt", 362.f, y, 1.f, 100.f, 0.6f);
-            this->addText(page, fmt::format("attempt {}   jump {}", level.attempts, level.jumps),
-                "chatFont.fnt", 34.f, y - 15.f, 0.f, 300.f, 0.6f);
+        std::string creator = level->m_creatorName;
+        if (creator.empty() && level->m_levelID.value() <= 22) creator = "RobTop";
+        std::string song;
+        if (level->m_songID > 0) {
+            auto info = MusicDownloadManager::sharedState()->getSongInfoObject(level->m_songID);
+            song = info ? std::string(info->m_songName) : fmt::format("Song {}", level->m_songID);
+        }
+        else {
+            song = LevelTools::getAudioTitle(level->m_audioTrack);
+        }
+        static char const* lengths[] = {"Tiny", "Short", "Medium", "Long", "XL", "Plat."};
+        int length = std::clamp(level->m_levelLength, 0, 5);
+
+        this->addText(row, std::string(level->m_levelName), "bigFont.fnt",
+            94.f, 65.f, 0.f, 184.f, 0.6f);
+        this->addText(row, fmt::format("By {}", creator), "goldFont.fnt",
+            94.f, 47.f, 0.f, 184.f, 0.55f);
+        this->addText(row, song, "bigFont.fnt",
+            94.f, 31.f, 0.f, 184.f, 0.35f, {255, 130, 255});
+        this->addText(row,
+            fmt::format("{}   attempt {}   jump {}", lengths[length], item.attempts, item.jumps),
+            "bigFont.fnt", 94.f, 13.f, 0.f, 184.f, 0.3f);
+
+        // kolom 3: total Hz
+        if (item.hz < 0) {
+            this->addText(row, "belum", "goldFont.fnt", 320.f, 49.f, 0.5f, 62.f, 0.55f);
+            this->addText(row, "diukur", "goldFont.fnt", 320.f, 31.f, 0.5f, 62.f, 0.55f);
+        }
+        else {
+            this->addText(row, fmt::format("{}Hz", item.hz), "goldFont.fnt",
+                320.f, ROW / 2.f, 0.5f, 62.f, 0.75f);
+        }
+        return row;
+    }
+
+    int pageCount() {
+        return std::max(1, (static_cast<int>(m_list.size()) + PER_PAGE - 1) / PER_PAGE);
+    }
+
+    int rowsOnPage() {
+        return std::min(PER_PAGE, static_cast<int>(m_list.size()) - m_page * PER_PAGE);
+    }
+
+    void showPage(int page) {
+        m_page = std::clamp(page, 0, this->pageCount() - 1);
+        auto content = m_scroll->m_contentLayer;
+        content->removeAllChildren();
+
+        int first = m_page * PER_PAGE;
+        int count = this->rowsOnPage();
+        float height = std::max(HEIGHT, ROW * count);
+        content->setContentSize({WIDTH, height});
+        for (int i = 0; i < count; i++) {
+            auto row = this->makeRow(m_list[first + i], first + i + 1);
+            row->setPosition({0.f, height - ROW * (i + 1)});
+            content->addChild(row);
+        }
+        m_scroll->scrollToTop();
+
+        int total = static_cast<int>(m_list.size());
+        auto counter = total ? fmt::format("{} to {} of {}", first + 1, first + count, total)
+            : std::string("0 level");
+        m_counter->setString(counter.c_str());
+        m_prev->setVisible(m_page > 0);
+        m_next->setVisible(m_page < this->pageCount() - 1);
+    }
+
+    void openLevel(GJGameLevel* level) {
+        auto director = CCDirector::get();
+        int id = level->m_levelID.value();
+        if (id >= 1 && id <= 22) {
+            // level resmi: ke halaman pilih level di level tersebut
+            director->replaceScene(CCTransitionFade::create(0.5f, LevelSelectLayer::scene(id - 1)));
+        }
+        else {
+            director->pushScene(CCTransitionFade::create(0.5f, LevelInfoLayer::scene(level, false)));
+        }
+    }
+
+    void goBack() {
+        CCDirector::get()->popSceneWithTransition(0.5f, PopTransition::kPopTransitionFade);
+    }
+
+    bool insideList(CCPoint const& point) {
+        return CCRect{m_listPos.x, m_listPos.y, WIDTH, HEIGHT}.containsPoint(point);
+    }
+
+    // sentuhan tidak ditelan supaya daftar tetap bisa digeser
+    void registerWithTouchDispatcher() override {
+        CCDirector::get()->m_pTouchDispatcher->addTargetedDelegate(this, -200, false);
+    }
+
+    bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
+        if (!this->insideList(touch->getLocation())) return false;
+        m_touchStart = touch->getLocation();
+        m_dragged = false;
+        return true;
+    }
+
+    void ccTouchMoved(CCTouch* touch, CCEvent*) override {
+        auto now = touch->getLocation();
+        if (std::abs(now.x - m_touchStart.x) > 8.f || std::abs(now.y - m_touchStart.y) > 8.f) {
+            m_dragged = true;
+        }
+    }
+
+    void ccTouchEnded(CCTouch* touch, CCEvent*) override {
+        if (m_dragged || !this->insideList(touch->getLocation())) return;
+        auto local = m_scroll->m_contentLayer->convertToNodeSpace(touch->getLocation());
+        float height = m_scroll->m_contentLayer->getContentSize().height;
+        int row = static_cast<int>((height - local.y) / ROW);
+        if (row < 0 || row >= this->rowsOnPage()) return;
+        this->openLevel(m_list[m_page * PER_PAGE + row].level);
+    }
+
+    void keyBackClicked() override {
+        this->goBack();
+    }
+
+    bool init() override {
+        if (!CCLayer::init()) return false;
+        auto size = CCDirector::get()->getWinSize();
+        m_list = beatenLevels();
+
+        this->addChild(createLayerBG(), -1);
+
+        auto listLayer = GJListLayer::create(nullptr, "My List", {191, 114, 62, 255}, WIDTH, HEIGHT, 0);
+        m_listPos = {(size.width - WIDTH) / 2.f, (size.height - HEIGHT) / 2.f - 5.f};
+        listLayer->setPosition(m_listPos);
+        this->addChild(listLayer, 1);
+
+        m_scroll = geode::ScrollLayer::create({WIDTH, HEIGHT});
+        m_scroll->setPosition({WIDTH / 2.f, HEIGHT / 2.f});
+        listLayer->addChild(m_scroll);
+
+        if (m_list.empty()) {
+            this->addText(listLayer, "Belum ada level yang ditamatkan", "bigFont.fnt",
+                WIDTH / 2.f, HEIGHT / 2.f, 0.5f, 320.f, 0.5f);
         }
 
-        if (m_pages.size() > 1) {
-            auto arrows = CCMenu::create();
-            arrows->setPosition({0.f, 0.f});
-            m_mainLayer->addChild(arrows);
-            auto arrow = [this, arrows](char const* label, float x, int step) {
-                auto sprite = ButtonSprite::create(label);
-                sprite->setScale(0.6f);
-                auto button = CCMenuItemExt::createSpriteExtra(sprite, [this, step](auto) {
-                    this->showPage(m_current + step);
-                });
-                button->setPosition({x, 20.f});
-                arrows->addChild(button);
-            };
-            arrow("<", 150.f, -1);
-            arrow(">", 230.f, 1);
-        }
+        m_counter = CCLabelBMFont::create("0", "goldFont.fnt");
+        m_counter->setAnchorPoint({1.f, 0.5f});
+        m_counter->setPosition({size.width - 7.f, size.height - 10.f});
+        m_counter->setScale(0.5f);
+        this->addChild(m_counter, 2);
+
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        this->addChild(menu, 2);
+
+        auto arrow = [menu](char const* frame, bool flip, CCPoint pos, std::function<void()> action) {
+            auto sprite = CCSprite::createWithSpriteFrameName(frame);
+            sprite->setFlipX(flip);
+            auto button = CCMenuItemExt::createSpriteExtra(sprite, [action](auto) { action(); });
+            button->setPosition(pos);
+            menu->addChild(button);
+            return button;
+        };
+        arrow("GJ_arrow_01_001.png", false, {24.f, size.height - 23.f}, [this] { this->goBack(); });
+        m_prev = arrow("GJ_arrow_03_001.png", false, {24.f, size.height / 2.f},
+            [this] { this->showPage(m_page - 1); });
+        m_next = arrow("GJ_arrow_03_001.png", true, {size.width - 24.f, size.height / 2.f},
+            [this] { this->showPage(m_page + 1); });
+
         this->showPage(0);
+        this->setTouchEnabled(true);
+        this->setKeypadEnabled(true);
         return true;
     }
 
 public:
-    static MyListPopup* create() {
-        auto ret = new MyListPopup();
-        if (ret->init()) {
-            ret->autorelease();
-            return ret;
+    static CCScene* scene() {
+        auto layer = new MyListLayer();
+        if (!layer->init()) {
+            delete layer;
+            return nullptr;
         }
-        delete ret;
-        return nullptr;
+        layer->autorelease();
+        auto scene = CCScene::create();
+        scene->addChild(layer);
+        return scene;
     }
 };
 
@@ -683,7 +876,9 @@ class $modify(MenuLayer) {
         auto sprite = ButtonSprite::create("My List");
         sprite->setScale(0.7f);
         auto button = CCMenuItemExt::createSpriteExtra(sprite, [](auto) {
-            if (auto popup = MyListPopup::create()) popup->show();
+            if (auto scene = MyListLayer::scene()) {
+                CCDirector::get()->pushScene(CCTransitionFade::create(0.5f, scene));
+            }
         });
         button->setPosition({50.f, size.height - 30.f});
         menu->addChild(button);
