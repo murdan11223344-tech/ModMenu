@@ -807,7 +807,7 @@ protected:
         this->addChild(createLayerBG(), -1);
 
         auto listLayer = GJListLayer::create(nullptr, "My List", {191, 114, 62, 255}, WIDTH, HEIGHT, 0);
-        m_listPos = {(size.width - WIDTH) / 2.f, (size.height - HEIGHT) / 2.f - 5.f};
+        m_listPos = ccp((size.width - WIDTH) / 2.f, (size.height - HEIGHT) / 2.f - 5.f);
         listLayer->setPosition(m_listPos);
         this->addChild(listLayer, 1);
 
