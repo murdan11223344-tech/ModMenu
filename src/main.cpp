@@ -97,9 +97,8 @@ static struct Bot {
 
 // ===================== FRAME WINDOW =====================
 // window = berapa lama sebuah klik boleh dilakukan tanpa mati, diukur per tick
-// fisika game 240 tick per detik; 1 frame 30 FPS = 8 tick
-static constexpr int WINDOW_TICKS = 8;
-static constexpr int MAX_TICKS = 10 * WINDOW_TICKS; // lebih dari 10 frame dilewati
+// fisika game 240 tick per detik. Nomor frame ditentukan dari Hz (240 / tick)
+static constexpr int MAX_TICKS = 24; // 10 Hz; lebih lebar dari ini dilewati
 // tahap 2: geseran klik berikutnya yang dicoba (tick)
 static constexpr int FIX_SHIFTS[] = { -2, 2, -4, 4, -6, 6, -8, 8 };
 static constexpr int FIX_COUNT = 8;
@@ -155,10 +154,21 @@ static std::string frameName(int slot) {
     return fmt::format("{}", slot);
 }
 
-// baris untuk sebuah window: 0-10 frame, -1 = lebih dari 10 (dilewati)
+// baris untuk sebuah window (tick): 0-10 frame, -1 = di bawah 10 Hz (dilewati)
 static int slotOf(int ticks) {
     if (ticks <= 0 || ticks > MAX_TICKS) return -1;
-    return ticks / WINDOW_TICKS; // 17 tick = 2,125 frame, masuk baris 2
+    int hz = 240 / ticks; // koma dibuang: 26,7 Hz dihitung 26
+    if (hz > 30) return 0;
+    if (hz == 30) return 1;
+    if (hz >= 26) return 2;
+    if (hz >= 24) return 3;
+    if (hz >= 21) return 4;
+    if (hz >= 20) return 5;
+    if (hz >= 17) return 6;
+    if (hz >= 15) return 7;
+    if (hz >= 13) return 8;
+    if (hz >= 11) return 9;
+    return 10;
 }
 
 // ubah tick fisika (1/240 detik) ke satuan frame game
@@ -981,7 +991,7 @@ protected:
         this->startPage(m_windowPage);
         loadWindows();
 
-        this->pageText("Frame Window (30 FPS)", 228.f, 0.55f);
+        this->pageText("Frame Window", 228.f, 0.55f);
 
         // "Frame" + roda gigi: mengatur warna (tanpa centang)
         auto area = CCNode::create();
@@ -1442,7 +1452,7 @@ class $modify(MyPlayLayer, PlayLayer) {
                     fields->rate = label;
                 }
                 double seconds = last / 240.0;
-                auto line = fmt::format("{:.2f}ms\n{:.0f}Hz", seconds * 1000.0, 1.0 / seconds);
+                auto line = fmt::format("{:.2f}ms\n{}Hz", seconds * 1000.0, 240 / last);
                 fields->rate->setScale(scale);
                 fields->rate->setString(line.c_str());
                 fields->rate->setPosition({8.f, y - 2.f});
