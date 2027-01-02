@@ -226,7 +226,7 @@ static void notify(std::string const& message) {
 }
 
 static std::string windowKey() {
-    return "window30-" + bot.name; // hasil lama tidak dipakai
+    return "window4-" + bot.name; // hasil lama tidak dipakai
 }
 
 // hasil hanya dipakai kalau masih cocok dengan macro yang sedang dimuat
@@ -309,13 +309,14 @@ static bool shiftPress(size_t p, long long shift) {
     return true;
 }
 
-// geser waktu lepas saja sebanyak shift tick
-static bool shiftRelease(size_t r, long long shift) {
+// geser satu input saja (tekan atau lepas) sebanyak shift tick
+static bool shiftSingle(size_t r, long long shift) {
     auto& release = bot.inputs[r];
     auto same = [&release](MacroInput const& other) {
         return other.button == release.button && other.player1 == release.player1;
     };
     long long frame = static_cast<long long>(release.frame) + shift;
+    if (frame < 0) return false;
     for (size_t i = r; i-- > 0;) {
         if (!same(bot.inputs[i])) continue;
         if (frame <= static_cast<long long>(bot.inputs[i].frame)) return false;
@@ -327,6 +328,38 @@ static bool shiftRelease(size_t r, long long shift) {
         break;
     }
     release.frame = static_cast<unsigned int>(frame);
+    return true;
+}
+
+// input berikutnya (tekan atau lepas) dari tombol yang sama
+static size_t nextInput(size_t p) {
+    for (size_t i = p + 1; i < fw.original.size(); i++) {
+        if (fw.original[i].button == fw.original[p].button &&
+            fw.original[i].player1 == fw.original[p].player1) return i;
+    }
+    return fw.original.size();
+}
+
+// wave, ship, swing: hanya input yang diukur yang digeser. Kalau mati,
+// belokan berikutnya boleh disesuaikan. Lolos = selamat sampai belokan
+// sesudahnya (patokannya macro asli, jadi tidak ikut bergeser)
+static bool buildSteerTest(size_t p, long long shift) {
+    size_t size = fw.original.size();
+    size_t n = nextInput(p);
+    size_t m = n < size ? nextInput(n) : size;
+    if (fw.fix > 0 && (n >= size ||
+        !shiftSingle(n, FIX_SHIFTS[fw.fix - 1] * static_cast<int>(fw.step)))) return false;
+    if (!shiftSingle(p, shift)) return false;
+
+    unsigned int press = fw.original[p].frame;
+    unsigned int target = press + tu(240);
+    if (m < size) target = fw.original[m].frame;
+    else if (n < size) target = fw.original[n].frame + tu(120);
+    target = std::min(target, press + tu(480));
+    fw.target = std::max(target, bot.inputs[p].frame + tu(12));
+    fw.nextAt = n < size ? fw.original[n].frame : 0;
+    std::stable_sort(bot.inputs.begin(), bot.inputs.end(),
+        [](MacroInput const& a, MacroInput const& b) { return a.frame < b.frame; });
     return true;
 }
 
@@ -344,14 +377,22 @@ static bool buildTest() {
             fw.target = std::max(fw.target,
                 passTarget(pressFrame(), fw.original[nextIndex].frame, after));
         }
+        // wave/ship/swing diuji sampai dua belokan ke depan, jadi dicek sejauh itu juga
+        size_t n = nextInput(p);
+        size_t m = n < fw.original.size() ? nextInput(n) : n;
+        if (m < fw.original.size()) {
+            fw.target = std::max(fw.target,
+                std::min(fw.original[m].frame, pressFrame() + tu(480)));
+        }
         return true;
     }
+    if (fw.steer) return buildSteerTest(p, static_cast<long long>(fw.offset) * fw.step);
     // tahap 2: klik berikutnya digeser dulu, baru input yang diukur
     if (fw.fix > 0 && (!hasNext || !shiftPress(nextIndex, FIX_SHIFTS[fw.fix - 1] * static_cast<int>(fw.step)))) {
         return false;
     }
     long long shift = static_cast<long long>(fw.offset) * fw.step;
-    bool moved = fw.original[p].down ? shiftPress(p, shift) : shiftRelease(p, shift);
+    bool moved = fw.original[p].down ? shiftPress(p, shift) : shiftSingle(p, shift);
     if (!moved) return false;
     fw.nextAt = hasNext ? bot.inputs[nextIndex].frame : 0;
     fw.target = passTarget(bot.inputs[p].frame, fw.nextAt, after);
@@ -412,7 +453,16 @@ static void nextTest(bool passed) {
             return nextClick(std::min(1 + fw.early + fw.late, MAX_TICKS + 1));
         }
     }
-    if (!buildTest()) return nextTest(false);
+    bool ok = buildTest();
+    // wave/ship/swing: geseran bisa jadi mungkin kalau belokan berikutnya ikut digeser
+    while (!ok && fw.steer && fw.fix < FIX_COUNT) {
+        fw.fix++;
+        ok = buildTest();
+    }
+    if (!ok) {
+        fw.fix = 0;
+        return nextTest(false);
+    }
     fw.restart = true;
 }
 
@@ -1294,7 +1344,7 @@ class $modify(MyPlayLayer, PlayLayer) {
 
     void gotoStage(Measure::Stage stage) {
         fw.stage = stage;
-        buildTest();
+        if (!buildTest() && stage == Measure::Test) return nextTest(false);
         fw.restart = true;
     }
 
@@ -1364,8 +1414,10 @@ class $modify(MyPlayLayer, PlayLayer) {
             return this->gotoStage(Measure::Verify);
         }
         // tahap 2: lewat klik berikutnya tapi mati -> geser klik berikutnya
-        bool tryFix = fw.fix > 0 ||
-            (!fw.steer && fw.nextAt && fw.diedAt >= fw.nextAt);
+        // wave/ship/swing: coba juga kalau mati menjelang belokan berikutnya
+        bool tryFix = fw.fix > 0 || (fw.nextAt && (fw.steer
+            ? fw.diedAt + tu(8) >= fw.nextAt
+            : fw.diedAt >= fw.nextAt));
         if (!passed && tryFix) {
             while (fw.fix < FIX_COUNT) {
                 fw.fix++;
