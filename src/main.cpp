@@ -523,8 +523,9 @@ static std::vector<std::string> savedMacros() {
 }
 
 // ===================== BUAT LAYOUT =====================
-// menyalin bentuk sebuah level ke level baru: blok jadi blok hitam,
-// duri dihitamkan, gergaji / portal / orb / pad / trigger tetap, dekorasi dibuang
+// menyalin layout sebuah level ke level baru. Yang ikut hanya yang dipakai main:
+// blok (jadi blok hitam lurus), lereng, duri, gergaji, portal, orb, pad, koin,
+// trigger, dan start pos. Selain itu dibuang
 static Ref<GJGameLevel> layoutSource; // level contoh yang dipilih
 
 static int blockId() {
@@ -598,7 +599,7 @@ static ObjectInfo objectInfo(int id) {
         info.known = true;
         info.type = object->m_objectType;
         info.radius = object->m_objectRadius;
-        info.trigger = object->m_isTrigger || typeinfo_cast<EffectGameObject*>(object);
+        info.trigger = object->m_isTrigger;
         if (rect.size.width > 0.f && rect.size.height > 0.f) {
             info.width = rect.size.width;
             info.height = rect.size.height;
@@ -606,6 +607,28 @@ static ObjectInfo objectInfo(int id) {
     }
     cache[id] = info;
     return info;
+}
+
+// portal (termasuk portal kecepatan / Modifier), pad, orb, dan koin
+static bool gameplayType(GameObjectType type) {
+    using T = GameObjectType;
+    switch (type) {
+        case T::InverseGravityPortal: case T::NormalGravityPortal: case T::ShipPortal:
+        case T::CubePortal: case T::InverseMirrorPortal: case T::NormalMirrorPortal:
+        case T::BallPortal: case T::RegularSizePortal: case T::MiniSizePortal:
+        case T::UfoPortal: case T::DualPortal: case T::SoloPortal: case T::WavePortal:
+        case T::RobotPortal: case T::TeleportPortal: case T::SpiderPortal:
+        case T::SwingPortal: case T::GravityTogglePortal:
+        case T::YellowJumpPad: case T::PinkJumpPad: case T::GravityPad:
+        case T::RedJumpPad: case T::SpiderPad:
+        case T::YellowJumpRing: case T::PinkJumpRing: case T::GravityRing:
+        case T::GreenRing: case T::DropRing: case T::RedJumpRing: case T::CustomRing:
+        case T::DashRing: case T::GravityDashRing: case T::SpiderOrb: case T::TeleportOrb:
+        case T::Modifier: case T::SecretCoin: case T::UserCoin: case T::CollisionObject:
+            return true;
+        default:
+            return false;
+    }
 }
 
 static void buildLayout() {
@@ -635,19 +658,21 @@ static void buildLayout() {
         if (!id) continue;
         auto info = objectInfo(id);
 
-        bool solid = info.type == GameObjectType::Solid;
+        bool solid = info.type == GameObjectType::Solid ||
+            info.type == GameObjectType::Breakable;
         bool hazard = info.type == GameObjectType::Hazard ||
             info.type == GameObjectType::AnimatedHazard;
         bool slope = info.type == GameObjectType::Slope;
-        bool startPos = id == 31;
+        // 31 = start pos, 747 / 749 / 2902 = portal teleport
+        bool special = id == 31 || id == 747 || id == 749 || id == 2902;
+        bool keep = info.trigger || special || gameplayType(info.type);
 
-        if (info.known && !info.trigger && !startPos) {
-            if (info.type == GameObjectType::Decoration) continue;
-            // "NoTouch": blok atau duri hiasan yang tidak bisa ditabrak
-            if ((solid || hazard || slope) && getProp(props, "121", "0") == "1") continue;
-        }
+        if (!info.known) continue;
+        if (!keep && !solid && !hazard && !slope) continue; // hiasan
+        // "NoTouch": blok atau duri hiasan yang tidak bisa ditabrak
+        if (!keep && getProp(props, "121", "0") == "1") continue;
 
-        if (!info.known || info.trigger || startPos) {
+        if (keep) {
             out += joinProps(props);
         }
         else if (solid) {
@@ -659,7 +684,12 @@ static void buildLayout() {
             float uniform = number("32", 1.f);
             float scaleX = number("128", uniform) * info.width / hitbox.width;
             float scaleY = number("129", uniform) * info.height / hitbox.height;
-            removeProps(props, { "32", "128", "129" });
+            // 131 / 132 = miring (warp); rotasi dibulatkan ke kelipatan 90
+            removeProps(props, { "32", "128", "129", "131", "132" });
+            float rotation = number("6", 0.f);
+            if (rotation != 0.f) {
+                setProp(props, "6", fmt::format("{}", std::round(rotation / 90.f) * 90.f));
+            }
             setProp(props, "128", fmt::format("{}", scaleX));
             setProp(props, "129", fmt::format("{}", scaleY));
             paintBlack(props);
