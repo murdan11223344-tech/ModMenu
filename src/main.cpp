@@ -1,5 +1,6 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/PauseLayer.hpp>
+#include <Geode/modify/EndLevelLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/HardStreak.hpp>
@@ -109,7 +110,7 @@ static struct Measure {
     // tahap: siapkan titik ulang, cek macro dari titik itu, uji geseran
     enum Stage { Prepare, Verify, Test } stage = Prepare;
     bool fresh = false;    // pengukuran baru: buang titik ulang lama
-    bool done = false;     // selesai: restart level dan buka mod menu
+    bool done = false;     // selesai: restart level
     bool fromStart = false; // titik ulang tidak akurat: ulang dari awal
     std::vector<MacroInput> original;
     std::vector<size_t> presses;  // posisi tiap input (tekan dan lepas) yang diukur
@@ -889,7 +890,13 @@ protected:
 
     static void resumeGame() {
         auto scene = CCDirector::get()->getRunningScene();
-        if (auto pause = scene->getChildByType<PauseLayer>(0)) pause->onResume(nullptr);
+        if (auto pause = scene->getChildByType<PauseLayer>(0)) return pause->onResume(nullptr);
+        // dibuka dari layar Level Complete: tekan ulang level
+        auto play = PlayLayer::get();
+        if (!play) return;
+        auto end = play->getChildByType<EndLevelLayer>(0);
+        if (!end) end = scene->getChildByType<EndLevelLayer>(0);
+        if (end) end->onReplay(nullptr);
     }
 
     // Record di level biasa: tutup menu, masuk Practice Mode, mulai dari awal
@@ -1150,18 +1157,6 @@ protected:
     }
 
 public:
-    // selesai mengukur: ulang level, jeda, lalu tampilkan mod menu
-    static void showResult() {
-        auto play = PlayLayer::get();
-        if (!play) return;
-        play->resetLevel();
-        play->pauseGame(false);
-        if (auto menu = ModMenu::create()) {
-            menu->show();
-            menu->showPage(2); // halaman Window
-        }
-    }
-
     static ModMenu* create() {
         auto ret = new ModMenu;
         if (ret->init()) {
@@ -1194,6 +1189,31 @@ class $modify(MyPauseLayer, PauseLayer) {
         });
         button->setPosition({36.f, size.height * 0.43f});
         menu->addChild(button);
+    }
+};
+
+// tombol Mod di layar Level Complete
+class $modify(EndLevelLayer) {
+    void customSetup() {
+        EndLevelLayer::customSetup();
+        auto size = CCDirector::get()->getWinSize();
+
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        m_mainLayer->addChild(menu, 100);
+
+        auto sprite = cocos2d::extension::CCScale9Sprite::create("GJ_button_01.png");
+        sprite->setContentSize({52.f, 52.f});
+        auto text = CCLabelBMFont::create("Mod", "goldFont.fnt");
+        text->limitLabelWidth(40.f, 0.7f, 0.1f);
+        text->setPosition({26.f, 28.f});
+        sprite->addChild(text);
+        auto button = CCMenuItemExt::createSpriteExtra(sprite, [](auto) {
+            ModMenu::create()->show();
+        });
+        button->setPosition({36.f, size.height * 0.43f});
+        menu->addChild(button);
+        handleTouchPriority(this); // supaya tombolnya bisa ditekan
     }
 };
 
@@ -1495,8 +1515,10 @@ class $modify(MyPlayLayer, PlayLayer) {
         ring->setPosition(position);
         fields->marks->addChild(ring);
 
-        auto number = CCLabelBMFont::create(
-            fmt::format("{}", ticks / static_cast<double>(WINDOW_TICKS)).c_str(), "bigFont.fnt");
+        // kurang dari 1 frame ditulis 0, selebihnya tetap desimal
+        auto value = ticks < WINDOW_TICKS ? std::string("0")
+            : fmt::format("{}", ticks / static_cast<double>(WINDOW_TICKS));
+        auto number = CCLabelBMFont::create(value.c_str(), "bigFont.fnt");
         number->setAnchorPoint({1.f, 0.5f});
         number->setScale(0.45f);
         number->setColor(color);
@@ -1662,7 +1684,9 @@ class $modify(MyPlayLayer, PlayLayer) {
 
         if (fw.done) {
             fw.done = false;
-            geode::queueInMainThread([] { ModMenu::showResult(); });
+            geode::queueInMainThread([] { // ulang level sendiri
+                if (auto play = PlayLayer::get()) play->resetLevel();
+            });
         }
     }
 
