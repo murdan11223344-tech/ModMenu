@@ -1,5 +1,8 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/PauseLayer.hpp>
+#include <Geode/modify/MenuLayer.hpp>
+#include <Geode/binding/GJGameLevel.hpp>
+#include <Geode/binding/GameLevelManager.hpp>
 #include <Geode/modify/EndLevelLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
@@ -401,7 +404,21 @@ static bool buildTest() {
     return true;
 }
 
+// jumlah Hz semua klik disimpan per level, dipakai My List
+static void saveLevelHz() {
+    auto play = PlayLayer::get();
+    if (!play || !play->m_level) return;
+    int id = play->m_level->m_levelID.value();
+    if (id <= 0) return; // level buatan di editor tidak punya ID
+    int total = 0;
+    for (auto ticks : fw.result) {
+        if (ticks > 0 && ticks <= MAX_TICKS) total += 240 / static_cast<int>(ticks);
+    }
+    Mod::get()->setSavedValue<int>(fmt::format("hz-{}", id), total);
+}
+
 static void finishMeasure() {
+    saveLevelHz();
     saveWindows();
     stopMeasure();
     loadWindows();
@@ -516,6 +533,163 @@ static std::vector<std::string> savedMacros() {
     std::sort(names.begin(), names.end());
     return names;
 }
+
+// ===================== MY LIST =====================
+// level yang sudah tamat (normal 100%), diurutkan dari total Hz terbesar
+struct BeatenLevel {
+    std::string name;
+    int hz = -1; // -1 = belum diukur
+    int rank = 0, attempts = 0, jumps = 0;
+};
+
+// untuk mengurutkan yang belum diukur menurut rating
+static int ratingRank(GJGameLevel* level) {
+    if (!level->m_demon.value()) return level->m_stars.value();
+    switch (level->m_demonDifficulty) {
+        case 3: return 101; // easy demon
+        case 4: return 102; // medium
+        case 5: return 104; // insane
+        case 6: return 105; // extreme
+        default: return 103; // hard
+    }
+}
+
+static std::vector<BeatenLevel> beatenLevels() {
+    std::vector<BeatenLevel> list;
+    std::vector<int> seen;
+    auto add = [&list, &seen](GJGameLevel* level) {
+        if (!level || level->m_normalPercent.value() < 100) return;
+        int id = level->m_levelID.value();
+        if (id <= 0 || std::find(seen.begin(), seen.end(), id) != seen.end()) return;
+        seen.push_back(id);
+        list.push_back({
+            std::string(level->m_levelName),
+            Mod::get()->getSavedValue<int>(fmt::format("hz-{}", id), -1),
+            ratingRank(level),
+            level->m_attempts.value(),
+            level->m_jumps.value(),
+        });
+    };
+
+    auto manager = GameLevelManager::sharedState();
+    for (int id = 1; id <= 22; id++) add(manager->getMainLevel(id, true)); // level resmi
+    auto addAll = [&add](CCArray* levels) {
+        if (!levels) return;
+        for (unsigned int i = 0; i < levels->count(); i++) {
+            add(static_cast<GJGameLevel*>(levels->objectAtIndex(i)));
+        }
+    };
+    addAll(manager->getCompletedLevels(false));
+    addAll(manager->getSavedLevels(false, 0));
+
+    std::stable_sort(list.begin(), list.end(), [](BeatenLevel const& a, BeatenLevel const& b) {
+        if (a.hz != b.hz) return a.hz > b.hz;
+        return a.rank > b.rank;
+    });
+    return list;
+}
+
+class MyListPopup : public geode::Popup {
+protected:
+    static constexpr int PER_PAGE = 5;
+    std::vector<CCNode*> m_pages;
+    int m_current = 0;
+
+    void showPage(int page) {
+        int count = static_cast<int>(m_pages.size());
+        m_current = (page + count) % count;
+        for (int i = 0; i < count; i++) m_pages[i]->setVisible(i == m_current);
+    }
+
+    void addText(CCNode* parent, std::string const& value, char const* font,
+        float x, float y, float anchor, float width, float scale) {
+        auto text = CCLabelBMFont::create(value.c_str(), font);
+        text->setAnchorPoint({anchor, 0.5f});
+        text->limitLabelWidth(width, scale, 0.1f);
+        text->setPosition({x, y});
+        parent->addChild(text);
+    }
+
+    bool init() {
+        if (!Popup::init(380.f, 260.f)) return false;
+        auto list = beatenLevels();
+        auto title = fmt::format("My List ({})", list.size());
+        this->setTitle(title.c_str());
+
+        if (list.empty()) {
+            this->addText(m_mainLayer, "Belum ada level yang ditamatkan", "bigFont.fnt",
+                190.f, 130.f, 0.5f, 330.f, 0.5f);
+            return true;
+        }
+
+        CCNode* page = nullptr;
+        for (size_t i = 0; i < list.size(); i++) {
+            if (i % PER_PAGE == 0) {
+                page = CCNode::create();
+                m_mainLayer->addChild(page);
+                m_pages.push_back(page);
+            }
+            auto const& level = list[i];
+            float y = 206.f - 37.f * (i % PER_PAGE);
+            this->addText(page, fmt::format("{}. {}", i + 1, level.name), "bigFont.fnt",
+                18.f, y, 0.f, 230.f, 0.5f);
+            this->addText(page, level.hz < 0 ? std::string("belum diukur") : fmt::format("{}Hz", level.hz),
+                "goldFont.fnt", 362.f, y, 1.f, 100.f, 0.6f);
+            this->addText(page, fmt::format("attempt {}   jump {}", level.attempts, level.jumps),
+                "chatFont.fnt", 34.f, y - 15.f, 0.f, 300.f, 0.6f);
+        }
+
+        if (m_pages.size() > 1) {
+            auto arrows = CCMenu::create();
+            arrows->setPosition({0.f, 0.f});
+            m_mainLayer->addChild(arrows);
+            auto arrow = [this, arrows](char const* label, float x, int step) {
+                auto sprite = ButtonSprite::create(label);
+                sprite->setScale(0.6f);
+                auto button = CCMenuItemExt::createSpriteExtra(sprite, [this, step](auto) {
+                    this->showPage(m_current + step);
+                });
+                button->setPosition({x, 20.f});
+                arrows->addChild(button);
+            };
+            arrow("<", 150.f, -1);
+            arrow(">", 230.f, 1);
+        }
+        this->showPage(0);
+        return true;
+    }
+
+public:
+    static MyListPopup* create() {
+        auto ret = new MyListPopup();
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+};
+
+// tombol My List di pojok kiri atas menu utama
+class $modify(MenuLayer) {
+    bool init() {
+        if (!MenuLayer::init()) return false;
+        auto size = CCDirector::get()->getWinSize();
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        this->addChild(menu, 10);
+
+        auto sprite = ButtonSprite::create("My List");
+        sprite->setScale(0.7f);
+        auto button = CCMenuItemExt::createSpriteExtra(sprite, [](auto) {
+            if (auto popup = MyListPopup::create()) popup->show();
+        });
+        button->setPosition({50.f, size.height - 30.f});
+        menu->addChild(button);
+        return true;
+    }
+};
 
 // ===================== DAFTAR MACRO =====================
 class MacroList : public geode::Popup {
