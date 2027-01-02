@@ -1515,9 +1515,8 @@ class $modify(MyPlayLayer, PlayLayer) {
         ring->setPosition(position);
         fields->marks->addChild(ring);
 
-        // kurang dari 1 frame ditulis 0, selebihnya tetap desimal
-        auto value = ticks < WINDOW_TICKS ? std::string("0")
-            : fmt::format("{}", ticks / static_cast<double>(WINDOW_TICKS));
+        // angka bulat (koma dibuang), sama dengan barisnya
+        auto value = fmt::format("{}", slot);
         auto number = CCLabelBMFont::create(value.c_str(), "bigFont.fnt");
         number->setAnchorPoint({1.f, 0.5f});
         number->setScale(0.45f);
