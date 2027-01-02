@@ -543,14 +543,14 @@ static std::vector<std::string> savedMacros() {
 }
 
 // ===================== MY LIST =====================
-// level yang sudah tamat (normal 100%), diurutkan dari total Hz terbesar
+// level yang sudah tamat (normal 100%) dan diukur, urut dari total Hz terbesar
 struct BeatenLevel {
     Ref<GJGameLevel> level;
-    int hz = -1; // -1 = belum diukur
+    int hz = 0;
     int rank = 0, attempts = 0, jumps = 0;
 };
 
-// untuk mengurutkan yang belum diukur menurut rating
+// tingkat rating level, untuk ikon dan urutan kalau total Hz sama
 static int ratingRank(GJGameLevel* level) {
     if (!level->m_demon.value() && level->m_stars.value() < 10) return level->m_stars.value();
     switch (level->m_demonDifficulty) {
@@ -569,10 +569,14 @@ static std::vector<BeatenLevel> beatenLevels() {
         if (!level || level->m_normalPercent.value() < 100) return;
         int id = level->m_levelID.value();
         if (id <= 0 || std::find(seen.begin(), seen.end(), id) != seen.end()) return;
+        // data kosong (tanpa nama) dilewati, supaya data lengkapnya bisa dipakai
+        if (std::string(level->m_levelName).empty()) return;
+        int hz = Mod::get()->getSavedValue<int>(fmt::format("hz-{}", id), -1);
+        if (hz < 0) return; // hanya level yang sudah diukur
         seen.push_back(id);
         list.push_back({
             level,
-            Mod::get()->getSavedValue<int>(fmt::format("hz-{}", id), -1),
+            hz,
             ratingRank(level),
             level->m_attempts.value(),
             level->m_jumps.value(),
@@ -704,14 +708,8 @@ protected:
             "bigFont.fnt", 94.f, 13.f, 0.f, 184.f, 0.3f);
 
         // kolom 3: total Hz
-        if (item.hz < 0) {
-            this->addText(row, "belum", "goldFont.fnt", 320.f, 49.f, 0.5f, 62.f, 0.55f);
-            this->addText(row, "diukur", "goldFont.fnt", 320.f, 31.f, 0.5f, 62.f, 0.55f);
-        }
-        else {
-            this->addText(row, fmt::format("{}Hz", item.hz), "goldFont.fnt",
-                320.f, ROW / 2.f, 0.5f, 62.f, 0.75f);
-        }
+        this->addText(row, fmt::format("{}Hz", item.hz), "goldFont.fnt",
+            320.f, ROW / 2.f, 0.5f, 62.f, 0.75f);
         return row;
     }
 
@@ -815,7 +813,7 @@ protected:
         listLayer->addChild(m_scroll);
 
         if (m_list.empty()) {
-            this->addText(listLayer, "Belum ada level yang ditamatkan", "bigFont.fnt",
+            this->addText(listLayer, "Belum ada level yang diukur", "bigFont.fnt",
                 WIDTH / 2.f, HEIGHT / 2.f, 0.5f, 320.f, 0.5f);
         }
 
