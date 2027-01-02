@@ -7,9 +7,6 @@
 #include <Geode/modify/CCParticleSystemQuad.hpp>
 #include <Geode/modify/CCParticleBatchNode.hpp>
 #include <Geode/binding/RingObject.hpp>
-#include <Geode/binding/GameObject.hpp>
-#include <Geode/binding/GJGameLevel.hpp>
-#include <Geode/binding/GameLevelManager.hpp>
 #include <Geode/binding/GameManager.hpp>
 #include <Geode/binding/PointNode.hpp>
 #include <Geode/binding/UILayer.hpp>
@@ -520,231 +517,6 @@ static std::vector<std::string> savedMacros() {
     return names;
 }
 
-// ===================== BUAT LAYOUT =====================
-// menyalin layout sebuah level ke level baru. Yang ikut hanya yang dipakai main:
-// blok (jadi blok hitam lurus), lereng, duri, gergaji, portal, orb, pad, koin,
-// trigger, dan start pos. Selain itu dibuang
-static int blockId() {
-    return Mod::get()->getSavedValue<int>("layout-block", 211);
-}
-
-using ObjectProps = std::vector<std::pair<std::string, std::string>>;
-
-static std::vector<std::string> splitText(std::string const& text, char separator) {
-    std::vector<std::string> parts;
-    std::istringstream in(text);
-    std::string part;
-    while (std::getline(in, part, separator)) parts.push_back(part);
-    return parts;
-}
-
-static std::string getProp(ObjectProps const& props, char const* key, char const* fallback) {
-    for (auto const& [name, value] : props) {
-        if (name == key) return value;
-    }
-    return fallback;
-}
-
-static void setProp(ObjectProps& props, std::string const& key, std::string const& value) {
-    for (auto& [name, old] : props) {
-        if (name == key) {
-            old = value;
-            return;
-        }
-    }
-    props.emplace_back(key, value);
-}
-
-static void removeProps(ObjectProps& props, std::initializer_list<char const*> keys) {
-    std::erase_if(props, [&keys](auto const& prop) {
-        for (auto key : keys) {
-            if (prop.first == key) return true;
-        }
-        return false;
-    });
-}
-
-static std::string joinProps(ObjectProps const& props) {
-    std::string out;
-    for (auto const& [name, value] : props) {
-        if (!out.empty()) out += ',';
-        out += name + ',' + value;
-    }
-    return out + ';';
-}
-
-// warna utama dan detail jadi hitam (kanal 1010)
-static void paintBlack(ObjectProps& props) {
-    removeProps(props, { "19", "21", "22", "41", "42", "43", "44" });
-    setProp(props, "21", "1010");
-    setProp(props, "22", "1010");
-}
-
-// jenis dan ukuran objek dibaca dari level yang sedang dimainkan,
-// karena di situ game sudah mengisinya dengan benar
-struct ObjectInfo {
-    GameObjectType type = GameObjectType::Solid;
-    float width = 30.f, height = 30.f, radius = 0.f;
-    bool trigger = false;
-    float score = 1e9f; // makin kecil, makin bagus contoh ukurannya
-};
-
-static std::map<int, ObjectInfo> collectObjects(CCArray* objects) {
-    std::map<int, ObjectInfo> infos;
-    if (!objects) return infos;
-    for (unsigned int i = 0; i < objects->count(); i++) {
-        auto object = static_cast<GameObject*>(objects->objectAtIndex(i));
-        if (!object) continue;
-        auto& info = infos[object->m_objectID];
-        info.type = object->m_objectType;
-        info.radius = object->m_objectRadius;
-        info.trigger = info.trigger || object->m_isTrigger;
-
-        // ukuran asli diambil dari contoh yang skalanya paling mendekati 1
-        // dan tidak dimiringkan
-        float scaleX = std::abs(object->m_scaleX), scaleY = std::abs(object->m_scaleY);
-        float quarter = object->getRotation() / 90.f;
-        if (scaleX <= 0.f || scaleY <= 0.f) continue;
-        if (std::abs(quarter - std::round(quarter)) > 0.01f) continue;
-        float score = std::abs(scaleX - 1.f) + std::abs(scaleY - 1.f);
-        if (score >= info.score) continue;
-        auto rect = object->getObjectRect();
-        if (rect.size.width <= 0.f || rect.size.height <= 0.f) continue;
-        bool turned = static_cast<int>(std::round(quarter)) % 2 != 0;
-        info.width = (turned ? rect.size.height : rect.size.width) / scaleX;
-        info.height = (turned ? rect.size.width : rect.size.height) / scaleY;
-        info.score = score;
-    }
-    return infos;
-}
-
-// portal (termasuk portal kecepatan / Modifier), pad, orb, dan koin
-static bool gameplayType(GameObjectType type) {
-    using T = GameObjectType;
-    switch (type) {
-        case T::InverseGravityPortal: case T::NormalGravityPortal: case T::ShipPortal:
-        case T::CubePortal: case T::InverseMirrorPortal: case T::NormalMirrorPortal:
-        case T::BallPortal: case T::RegularSizePortal: case T::MiniSizePortal:
-        case T::UfoPortal: case T::DualPortal: case T::SoloPortal: case T::WavePortal:
-        case T::RobotPortal: case T::TeleportPortal: case T::SpiderPortal:
-        case T::SwingPortal: case T::GravityTogglePortal:
-        case T::YellowJumpPad: case T::PinkJumpPad: case T::GravityPad:
-        case T::RedJumpPad: case T::SpiderPad:
-        case T::YellowJumpRing: case T::PinkJumpRing: case T::GravityRing:
-        case T::GreenRing: case T::DropRing: case T::RedJumpRing: case T::CustomRing:
-        case T::DashRing: case T::GravityDashRing: case T::SpiderOrb: case T::TeleportOrb:
-        case T::Modifier: case T::SecretCoin: case T::UserCoin: case T::CollisionObject:
-            return true;
-        default:
-            return false;
-    }
-}
-
-static void buildLayout() {
-    auto play = PlayLayer::get();
-    if (!play || !play->m_level) return notify("Mainkan level contohnya dulu, lalu tekan lagi");
-    auto source = play->m_level;
-    auto infos = collectObjects(play->m_objects);
-    std::string data = source->m_levelString;
-    if (data.starts_with("H4sI")) data = ZipUtils::decompressString(data, false, 0);
-    if (data.find(';') == std::string::npos) {
-        return notify("Isi level tidak terbaca");
-    }
-
-    int chosen = blockId();
-    if (!GameObject::createWithKey(chosen)) return notify("ID blok tidak dikenal");
-    // kalau objek pilihan belum pasti padat, ditambah blok dasar (ID 1) untuk tabrakan
-    auto picked = infos.find(chosen);
-    bool chosenSolid = chosen == 1 ||
-        (picked != infos.end() && picked->second.type == GameObjectType::Solid);
-    ObjectInfo hitbox; // 30 x 30
-    if (chosenSolid && picked != infos.end()) hitbox = picked->second;
-
-    auto parts = splitText(data, ';');
-    std::string out = parts.front() + ';'; // pengaturan level disalin apa adanya
-    int blocks = 0, spikes = 0, saws = 0;
-
-    for (size_t i = 1; i < parts.size(); i++) {
-        auto values = splitText(parts[i], ',');
-        ObjectProps props;
-        for (size_t j = 0; j + 1 < values.size(); j += 2) props.emplace_back(values[j], values[j + 1]);
-        int id = geode::utils::numFromString<int>(getProp(props, "1", "0")).unwrapOr(0);
-        if (!id) continue;
-        // 31 = start pos, 747 / 749 / 2902 = portal teleport
-        bool special = id == 31 || id == 747 || id == 749 || id == 2902;
-        auto found = infos.find(id);
-        if (found == infos.end()) { // tidak dimuat game = hiasan
-            if (special) out += joinProps(props);
-            continue;
-        }
-        auto const& info = found->second;
-
-        bool solid = info.type == GameObjectType::Solid ||
-            info.type == GameObjectType::Breakable;
-        bool hazard = info.type == GameObjectType::Hazard ||
-            info.type == GameObjectType::AnimatedHazard;
-        bool slope = info.type == GameObjectType::Slope;
-        bool keep = info.trigger || special || gameplayType(info.type);
-
-        if (!keep && !solid && !hazard && !slope) continue; // hiasan
-        // "NoTouch": blok atau duri hiasan yang tidak bisa ditabrak
-        if (!keep && getProp(props, "121", "0") == "1") continue;
-
-        if (keep) {
-            out += joinProps(props);
-        }
-        else if (solid) {
-            // ukuran tabrakan disamakan dengan blok aslinya
-            auto number = [&props](char const* key, float fallback) {
-                auto text = getProp(props, key, "");
-                return geode::utils::numFromString<float>(text).unwrapOr(fallback);
-            };
-            float uniform = number("32", 1.f);
-            float scaleX = number("128", uniform) * info.width / hitbox.width;
-            float scaleY = number("129", uniform) * info.height / hitbox.height;
-            // 131 / 132 = miring (warp); rotasi dibulatkan ke kelipatan 90
-            removeProps(props, { "32", "128", "129", "131", "132" });
-            float rotation = number("6", 0.f);
-            if (rotation != 0.f) {
-                setProp(props, "6", fmt::format("{}", std::round(rotation / 90.f) * 90.f));
-            }
-            setProp(props, "128", fmt::format("{}", scaleX));
-            setProp(props, "129", fmt::format("{}", scaleY));
-            paintBlack(props);
-            setProp(props, "1", fmt::format("{}", chosenSolid ? chosen : 1));
-            out += joinProps(props);
-            if (!chosenSolid) {
-                setProp(props, "1", fmt::format("{}", chosen));
-                setProp(props, "25", "10"); // digambar di atas blok dasar
-                out += joinProps(props);
-            }
-            blocks++;
-        }
-        else {
-            bool saw = hazard && info.radius > 0.f;
-            if (hazard && !saw) {
-                paintBlack(props);
-                spikes++;
-            }
-            if (saw) saws++;
-            if (slope) paintBlack(props);
-            out += joinProps(props);
-        }
-    }
-
-    auto level = GameLevelManager::sharedState()->createNewLevel();
-    if (!level) return notify("Gagal membuat level");
-    std::string name = std::string(source->m_levelName).substr(0, 13) + " Layout";
-    level->m_levelName = name;
-    level->m_levelString = ZipUtils::compressString(out, false, -1, 0);
-    level->m_audioTrack = source->m_audioTrack;
-    level->m_songID = source->m_songID;
-    level->m_songIDs = source->m_songIDs;
-    level->m_sfxIDs = source->m_sfxIDs;
-    level->m_levelLength = source->m_levelLength;
-    notify(fmt::format("{}: {} blok, {} duri, {} gergaji", name, blocks, spikes, saws));
-}
-
 // ===================== DAFTAR MACRO =====================
 class MacroList : public geode::Popup {
 protected:
@@ -1040,9 +812,6 @@ protected:
     CCNode* m_botPage = nullptr;
     CCNode* m_windowPage = nullptr;
     CCLabelBMFont* m_windowTab = nullptr;
-    CCNode* m_levelPage = nullptr;
-    CCLabelBMFont* m_levelTab = nullptr;
-    geode::TextInput* m_blockInput = nullptr;
     CCLabelBMFont* m_playerTab = nullptr;
     CCLabelBMFont* m_botTab = nullptr;
     CCMenuItemToggler* m_cbfToggle = nullptr;
@@ -1133,25 +902,24 @@ protected:
         m_mainLayer->addChild(line);
     }
 
-    // kotak besar, 4 kotak kategori di kiri, fitur di kanan
+    // kotak besar, 3 kotak kategori di kiri, fitur di kanan
     void addFrame() {
         this->addLine(11.f, 11.f, 438.f, 4.f);   // bawah
         this->addLine(11.f, 249.f, 438.f, 4.f);  // atas
         this->addLine(11.f, 11.f, 4.f, 242.f);   // kiri
         this->addLine(445.f, 11.f, 4.f, 242.f);  // kanan
         this->addLine(116.f, 11.f, 4.f, 242.f);  // pemisah
-        this->addLine(11.f, 188.f, 109.f, 4.f);
-        this->addLine(11.f, 129.f, 109.f, 4.f);
-        this->addLine(11.f, 70.f, 109.f, 4.f);
+        this->addLine(11.f, 170.f, 109.f, 4.f);
+        this->addLine(11.f, 90.f, 109.f, 4.f);
     }
 
     CCLabelBMFont* addTab(CCMenu* menu, char const* title, float y, int page) {
         // area tombol seukuran kotak kategori, bukan cuma tulisannya
         auto area = CCNode::create();
-        area->setContentSize({105.f, 55.f});
+        area->setContentSize({105.f, 78.f});
         auto label = CCLabelBMFont::create(title, "goldFont.fnt");
         label->limitLabelWidth(92.f, 0.7f, 0.1f);
-        label->setPosition({52.5f, 27.5f});
+        label->setPosition({52.5f, 39.f});
         area->addChild(label);
         auto button = CCMenuItemExt::createSpriteExtra(area, [this, page](auto) {
             this->showPage(page);
@@ -1166,9 +934,6 @@ protected:
         m_botPage->setVisible(page == 1);
         m_windowPage->setVisible(page == 2);
         m_windowTab->setOpacity(page == 2 ? 255 : 110);
-        m_levelPage->setVisible(page == 3);
-        m_levelTab->setOpacity(page == 3 ? 255 : 110);
-        m_blockInput->setEnabled(page == 3);
         m_nameInput->setEnabled(page == 1);
         m_playerTab->setOpacity(page == 0 ? 255 : 110);
         m_botTab->setOpacity(page == 1 ? 255 : 110);
@@ -1315,28 +1080,6 @@ protected:
         this->pageText("Lama. Muat macro lewat Replay Bot", 36.f, 0.35f);
     }
 
-    void buildLevelPage() {
-        this->startPage(m_levelPage);
-        this->pageText("Buat Layout", 228.f, 0.55f);
-
-        this->pageText("Mainkan level contoh, lalu tekan", 190.f, 0.4f);
-        this->pageText("Buat Layout dari menu pause", 170.f, 0.4f);
-
-        this->pageText("ID objek blok hitam", 133.f, 0.4f);
-        m_blockInput = geode::TextInput::create(120.f, "ID blok");
-        m_blockInput->setCommonFilter(geode::CommonFilter::Uint);
-        m_blockInput->setString(fmt::format("{}", blockId()));
-        m_blockInput->setCallback([](std::string const& value) {
-            int id = geode::utils::numFromString<int>(value).unwrapOr(0);
-            if (id > 0 && id < 5000) Mod::get()->setSavedValue<int>("layout-block", id);
-        });
-        m_blockInput->setPosition({282.f, 108.f});
-        m_page->addChild(m_blockInput);
-
-        this->addSmallButton("Buat Layout", 282.f, 70.f, [] { buildLayout(); });
-        this->pageText("Hasilnya ada di level buatan Anda", 36.f, 0.35f);
-    }
-
     void buildBotPage() {
         this->startPage(m_botPage);
 
@@ -1407,16 +1150,15 @@ protected:
         auto tabs = CCMenu::create();
         tabs->setPosition({0.f, 0.f});
         m_mainLayer->addChild(tabs);
-        m_playerTab = this->addTab(tabs, "Global", 220.5f, 0);
+        m_playerTab = this->addTab(tabs, "Global", 212.f, 0);
         m_playerTab->setPositionX(63.5f); // geser supaya muat ikon
         if (auto globe = CCSprite::createWithSpriteFrameName("geode.loader/globe.png")) {
             globe->setScale(18.f / globe->getContentSize().width);
-            globe->setPosition({20.5f, 27.5f});
+            globe->setPosition({20.5f, 39.f});
             m_playerTab->getParent()->addChild(globe);
         }
-        m_botTab = this->addTab(tabs, "Replay Bot", 160.5f, 1);
-        m_windowTab = this->addTab(tabs, "Window", 101.5f, 2);
-        m_levelTab = this->addTab(tabs, "Level", 42.5f, 3);
+        m_botTab = this->addTab(tabs, "Replay Bot", 131.f, 1);
+        m_windowTab = this->addTab(tabs, "Window", 51.f, 2);
 
         this->startPage(m_playerPage);
         float left = 137.f, right = 297.f, top = 232.f, gap = 32.f;
@@ -1470,7 +1212,6 @@ protected:
 
         this->buildBotPage();
         this->buildWindowPage();
-        this->buildLevelPage();
         this->showPage(0);
         return true;
     }
