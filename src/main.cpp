@@ -8,10 +8,8 @@
 #include <Geode/modify/CCParticleBatchNode.hpp>
 #include <Geode/binding/RingObject.hpp>
 #include <Geode/binding/GameObject.hpp>
-#include <Geode/binding/EffectGameObject.hpp>
 #include <Geode/binding/GJGameLevel.hpp>
 #include <Geode/binding/GameLevelManager.hpp>
-#include <Geode/binding/LocalLevelManager.hpp>
 #include <Geode/binding/GameManager.hpp>
 #include <Geode/binding/PointNode.hpp>
 #include <Geode/binding/UILayer.hpp>
@@ -526,8 +524,6 @@ static std::vector<std::string> savedMacros() {
 // menyalin layout sebuah level ke level baru. Yang ikut hanya yang dipakai main:
 // blok (jadi blok hitam lurus), lereng, duri, gergaji, portal, orb, pad, koin,
 // trigger, dan start pos. Selain itu dibuang
-static Ref<GJGameLevel> layoutSource; // level contoh yang dipilih
-
 static int blockId() {
     return Mod::get()->getSavedValue<int>("layout-block", 211);
 }
@@ -584,29 +580,42 @@ static void paintBlack(ObjectProps& props) {
     setProp(props, "22", "1010");
 }
 
+// jenis dan ukuran objek dibaca dari level yang sedang dimainkan,
+// karena di situ game sudah mengisinya dengan benar
 struct ObjectInfo {
     GameObjectType type = GameObjectType::Solid;
     float width = 30.f, height = 30.f, radius = 0.f;
-    bool known = false, trigger = false;
+    bool trigger = false;
+    float score = 1e9f; // makin kecil, makin bagus contoh ukurannya
 };
 
-static ObjectInfo objectInfo(int id) {
-    static std::map<int, ObjectInfo> cache;
-    if (auto found = cache.find(id); found != cache.end()) return found->second;
-    ObjectInfo info;
-    if (auto object = GameObject::createWithKey(id)) {
-        auto rect = object->getObjectRect();
-        info.known = true;
+static std::map<int, ObjectInfo> collectObjects(CCArray* objects) {
+    std::map<int, ObjectInfo> infos;
+    if (!objects) return infos;
+    for (unsigned int i = 0; i < objects->count(); i++) {
+        auto object = static_cast<GameObject*>(objects->objectAtIndex(i));
+        if (!object) continue;
+        auto& info = infos[object->m_objectID];
         info.type = object->m_objectType;
         info.radius = object->m_objectRadius;
-        info.trigger = object->m_isTrigger;
-        if (rect.size.width > 0.f && rect.size.height > 0.f) {
-            info.width = rect.size.width;
-            info.height = rect.size.height;
-        }
+        info.trigger = info.trigger || object->m_isTrigger;
+
+        // ukuran asli diambil dari contoh yang skalanya paling mendekati 1
+        // dan tidak dimiringkan
+        float scaleX = std::abs(object->m_scaleX), scaleY = std::abs(object->m_scaleY);
+        float quarter = object->getRotation() / 90.f;
+        if (scaleX <= 0.f || scaleY <= 0.f) continue;
+        if (std::abs(quarter - std::round(quarter)) > 0.01f) continue;
+        float score = std::abs(scaleX - 1.f) + std::abs(scaleY - 1.f);
+        if (score >= info.score) continue;
+        auto rect = object->getObjectRect();
+        if (rect.size.width <= 0.f || rect.size.height <= 0.f) continue;
+        bool turned = static_cast<int>(std::round(quarter)) % 2 != 0;
+        info.width = (turned ? rect.size.height : rect.size.width) / scaleX;
+        info.height = (turned ? rect.size.width : rect.size.height) / scaleY;
+        info.score = score;
     }
-    cache[id] = info;
-    return info;
+    return infos;
 }
 
 // portal (termasuk portal kecepatan / Modifier), pad, orb, dan koin
@@ -632,19 +641,24 @@ static bool gameplayType(GameObjectType type) {
 }
 
 static void buildLayout() {
-    if (!layoutSource) return notify("Pilih level contoh dulu");
-    std::string data = layoutSource->m_levelString;
+    auto play = PlayLayer::get();
+    if (!play || !play->m_level) return notify("Mainkan level contohnya dulu, lalu tekan lagi");
+    auto source = play->m_level;
+    auto infos = collectObjects(play->m_objects);
+    std::string data = source->m_levelString;
     if (data.starts_with("H4sI")) data = ZipUtils::decompressString(data, false, 0);
     if (data.find(';') == std::string::npos) {
-        return notify("Isi level kosong. Buka level itu sekali dulu");
+        return notify("Isi level tidak terbaca");
     }
 
     int chosen = blockId();
-    auto chosenInfo = objectInfo(chosen);
-    if (!chosenInfo.known) return notify("ID blok tidak dikenal");
-    // kalau objek pilihan tidak padat, ditambah blok dasar (ID 1) untuk tabrakan
-    bool chosenSolid = chosenInfo.type == GameObjectType::Solid;
-    auto hitbox = objectInfo(chosenSolid ? chosen : 1);
+    if (!GameObject::createWithKey(chosen)) return notify("ID blok tidak dikenal");
+    // kalau objek pilihan belum pasti padat, ditambah blok dasar (ID 1) untuk tabrakan
+    auto picked = infos.find(chosen);
+    bool chosenSolid = chosen == 1 ||
+        (picked != infos.end() && picked->second.type == GameObjectType::Solid);
+    ObjectInfo hitbox; // 30 x 30
+    if (chosenSolid && picked != infos.end()) hitbox = picked->second;
 
     auto parts = splitText(data, ';');
     std::string out = parts.front() + ';'; // pengaturan level disalin apa adanya
@@ -656,18 +670,22 @@ static void buildLayout() {
         for (size_t j = 0; j + 1 < values.size(); j += 2) props.emplace_back(values[j], values[j + 1]);
         int id = geode::utils::numFromString<int>(getProp(props, "1", "0")).unwrapOr(0);
         if (!id) continue;
-        auto info = objectInfo(id);
+        // 31 = start pos, 747 / 749 / 2902 = portal teleport
+        bool special = id == 31 || id == 747 || id == 749 || id == 2902;
+        auto found = infos.find(id);
+        if (found == infos.end()) { // tidak dimuat game = hiasan
+            if (special) out += joinProps(props);
+            continue;
+        }
+        auto const& info = found->second;
 
         bool solid = info.type == GameObjectType::Solid ||
             info.type == GameObjectType::Breakable;
         bool hazard = info.type == GameObjectType::Hazard ||
             info.type == GameObjectType::AnimatedHazard;
         bool slope = info.type == GameObjectType::Slope;
-        // 31 = start pos, 747 / 749 / 2902 = portal teleport
-        bool special = id == 31 || id == 747 || id == 749 || id == 2902;
         bool keep = info.trigger || special || gameplayType(info.type);
 
-        if (!info.known) continue;
         if (!keep && !solid && !hazard && !slope) continue; // hiasan
         // "NoTouch": blok atau duri hiasan yang tidak bisa ditabrak
         if (!keep && getProp(props, "121", "0") == "1") continue;
@@ -716,101 +734,16 @@ static void buildLayout() {
 
     auto level = GameLevelManager::sharedState()->createNewLevel();
     if (!level) return notify("Gagal membuat level");
-    std::string name = std::string(layoutSource->m_levelName).substr(0, 13) + " Layout";
+    std::string name = std::string(source->m_levelName).substr(0, 13) + " Layout";
     level->m_levelName = name;
     level->m_levelString = ZipUtils::compressString(out, false, -1, 0);
-    level->m_audioTrack = layoutSource->m_audioTrack;
-    level->m_songID = layoutSource->m_songID;
-    level->m_songIDs = layoutSource->m_songIDs;
-    level->m_sfxIDs = layoutSource->m_sfxIDs;
-    level->m_levelLength = layoutSource->m_levelLength;
+    level->m_audioTrack = source->m_audioTrack;
+    level->m_songID = source->m_songID;
+    level->m_songIDs = source->m_songIDs;
+    level->m_sfxIDs = source->m_sfxIDs;
+    level->m_levelLength = source->m_levelLength;
     notify(fmt::format("{}: {} blok, {} duri, {} gergaji", name, blocks, spikes, saws));
 }
-
-// daftar level buatan sendiri dan level yang sudah diunduh
-class LevelList : public geode::Popup {
-protected:
-    static constexpr int PER_PAGE = 5;
-    std::function<void()> m_onPick;
-    std::vector<CCNode*> m_pages;
-    int m_current = 0;
-
-    void showPage(int page) {
-        int count = static_cast<int>(m_pages.size());
-        m_current = (page + count) % count;
-        for (int i = 0; i < count; i++) m_pages[i]->setVisible(i == m_current);
-    }
-
-    void addButton(CCMenu* menu, char const* title, float x, float y, std::function<void()> action) {
-        auto sprite = ButtonSprite::create(title);
-        sprite->setScale(std::min(0.6f, 220.f / sprite->getContentSize().width));
-        auto button = CCMenuItemExt::createSpriteExtra(sprite, [action](auto) { action(); });
-        button->setPosition({x, y});
-        menu->addChild(button);
-    }
-
-    bool init(std::function<void()> onPick) {
-        if (!Popup::init(260.f, 250.f)) return false;
-        this->setTitle("Pilih Level");
-        m_onPick = std::move(onPick);
-
-        std::vector<std::pair<std::string, Ref<GJGameLevel>>> levels;
-        auto add = [&levels](CCArray* array, char const* prefix) {
-            if (!array) return;
-            for (unsigned int i = 0; i < array->count(); i++) {
-                auto level = static_cast<GJGameLevel*>(array->objectAtIndex(i));
-                if (level) levels.emplace_back(prefix + std::string(level->m_levelName), level);
-            }
-        };
-        add(LocalLevelManager::sharedState()->m_localLevels, "Saya: ");
-        add(GameLevelManager::sharedState()->getSavedLevels(false, 0), "Unduh: ");
-
-        if (levels.empty()) {
-            auto text = CCLabelBMFont::create("Belum ada level", "bigFont.fnt");
-            text->limitLabelWidth(220.f, 0.5f, 0.1f);
-            text->setPosition({130.f, 125.f});
-            m_mainLayer->addChild(text);
-            return true;
-        }
-
-        CCMenu* menu = nullptr;
-        for (size_t i = 0; i < levels.size(); i++) {
-            if (i % PER_PAGE == 0) {
-                menu = CCMenu::create();
-                menu->setPosition({0.f, 0.f});
-                m_mainLayer->addChild(menu);
-                m_pages.push_back(menu);
-            }
-            auto level = levels[i].second;
-            this->addButton(menu, levels[i].first.c_str(), 130.f, 195.f - 31.f * (i % PER_PAGE), [this, level] {
-                layoutSource = level;
-                m_onPick();
-                this->onClose(nullptr);
-            });
-        }
-
-        if (m_pages.size() > 1) {
-            auto arrows = CCMenu::create();
-            arrows->setPosition({0.f, 0.f});
-            m_mainLayer->addChild(arrows);
-            this->addButton(arrows, "<", 40.f, 28.f, [this] { this->showPage(m_current - 1); });
-            this->addButton(arrows, ">", 220.f, 28.f, [this] { this->showPage(m_current + 1); });
-        }
-        this->showPage(0);
-        return true;
-    }
-
-public:
-    static LevelList* create(std::function<void()> onPick) {
-        auto ret = new LevelList();
-        if (ret->init(std::move(onPick))) {
-            ret->autorelease();
-            return ret;
-        }
-        delete ret;
-        return nullptr;
-    }
-};
 
 // ===================== DAFTAR MACRO =====================
 class MacroList : public geode::Popup {
@@ -1386,20 +1319,8 @@ protected:
         this->startPage(m_levelPage);
         this->pageText("Buat Layout", 228.f, 0.55f);
 
-        auto source = CCLabelBMFont::create("", "bigFont.fnt");
-        source->setPosition({282.f, 165.f});
-        m_page->addChild(source);
-        auto refresh = [source] {
-            auto text = layoutSource
-                ? "Contoh: " + std::string(layoutSource->m_levelName)
-                : std::string("Contoh: belum dipilih");
-            source->setString(text.c_str());
-            source->limitLabelWidth(300.f, 0.45f, 0.1f);
-        };
-        refresh();
-        this->addSmallButton("Pilih Level", 282.f, 196.f, [refresh] {
-            if (auto list = LevelList::create(refresh)) list->show();
-        });
+        this->pageText("Mainkan level contoh, lalu tekan", 190.f, 0.4f);
+        this->pageText("Buat Layout dari menu pause", 170.f, 0.4f);
 
         this->pageText("ID objek blok hitam", 133.f, 0.4f);
         m_blockInput = geode::TextInput::create(120.f, "ID blok");
